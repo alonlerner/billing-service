@@ -31,3 +31,9 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### Local environment ###
+.env
+
+### macOS ###
+.DS_Store
