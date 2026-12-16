@@ -3,6 +3,8 @@
 Subscription billing backend (portfolio project). Java 21, Spring Boot, Maven, PostgreSQL,
 Liquibase (SQL changelogs), JPA/Hibernate (ddl-auto: validate), Testcontainers, Docker Compose.
 
+Design reasoning, edge cases and the stage plan are in `docs/DESIGN.md`. Read it before planning new features.
+
 ## Commands
 - Start database: `docker compose up -d`
 - Run app: `./mvnw spring-boot:run` (uses the `local` profile by default)

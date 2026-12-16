@@ -1,0 +1,299 @@
+# Billing Service: Design
+
+This document explains what the service does, how it is built, and why. Rules for working in the code
+are in `CLAUDE.md`; this file holds the reasoning behind them.
+
+## Contents
+
+1. [Product overview](#product-overview)
+2. [Domain model and core flows](#domain-model-and-core-flows)
+3. [Edge cases](#edge-cases)
+4. [Architecture and project structure](#architecture-and-project-structure)
+5. [Tech stack decisions](#tech-stack-decisions)
+6. [Schema decisions](#schema-decisions)
+7. [Future improvements](#future-improvements)
+8. [Stage plan](#stage-plan)
+
+## Product overview
+
+**What it is:** a subscription billing backend, a small version of Stripe Billing. A software company plugs it
+into its own product to sell monthly or yearly plans, charge customers on schedule, and handle failed payments
+without losing revenue or charging anyone twice.
+
+**Demo scenario:** a fictional SaaS company, "Acme Notes", sells three plans (Free, Pro at $12/month, Team at
+$40/month). Acme's app calls the billing service whenever a user signs up, upgrades or cancels. Everything else
+(renewals, invoices, retries, emails) happens inside the billing service.
+
+### Who uses it
+
+| User | How they use it | Example |
+| --- | --- | --- |
+| The client app (Acme's backend) | REST API calls | "Subscribe user 42 to Pro" |
+| Acme's finance or support team | Read-only queries and reports | "Why was this customer charged twice last month?" (answer: they weren't) |
+| The end customer | Indirectly, through Acme's app and emails | Receives an invoice, a payment-failed email, a cancellation notice |
+| Background workers | Scheduled jobs inside the service | Renew every subscription whose period ends today |
+
+### Core functionalities
+
+| Area | What it does | Stage |
+| --- | --- | --- |
+| Plan catalog | Create and list plans: price, currency, billing interval | 1 |
+| Customers and payment methods | Register customers and attach a tokenized fake card (never real card data) | 1 |
+| Subscriptions | Subscribe, cancel (now or at period end), track status through a state machine | 1 |
+| Invoicing | One invoice per billing period, with line items and a total; draft → open → paid or void | 1 |
+| Payments | Charge through a payment provider behind an interface; a fake provider that declines and times out on purpose | 1 |
+| Renewals | A background job renews subscriptions when their period ends | 2 |
+| Retries and dunning | Retry failed payments on a schedule (1, 3, 7 days), then mark past due and cancel | 2 |
+| Safety | Idempotency keys so a retry never charges twice; locking so two workers never renew the same subscription | 2 |
+| Events and notifications | Publish `invoice.paid` and `payment.failed`; a separate consumer sends emails (stubbed) | 3 |
+| Billing history and reports | Invoice history per customer, invoice detail with every payment attempt, monthly revenue | 1 (history), 5 (revenue) |
+| Plan changes | Upgrade or downgrade mid-period, with proration | 5 |
+| AI assistant | "Explain my bill" and "why did my payment fail?", answered from real invoice and payment data | 5 |
+
+**Out of scope:** real payment processing, a frontend, user login and multi-tenant accounts, taxes, and multiple
+currencies in one invoice.
+
+## Domain model and core flows
+
+### Entities
+
+| Entity | Holds | Notes |
+| --- | --- | --- |
+| Customer | name, email | Email unique and case-insensitive |
+| Plan | name, price (`Money`), billing interval (MONTH/YEAR), status (ACTIVE/ARCHIVED) | Immutable price; a price change creates a new plan |
+| PaymentMethod | customer, fake card token, last 4 digits | No real card data, ever |
+| Subscription | customer, plan, status, current period start/end | Status: active → past_due → canceled |
+| Invoice | subscription, period, line items, total, status | Status: draft → open → paid / void; line items snapshot plan name and price |
+| PaymentAttempt | invoice, attempt number, result, provider reference, error | One row per try |
+| Event | type, payload, created, published | Outbox pattern (stage 3) |
+
+### Core flows
+
+1. **Subscribe:** customer + payment method + plan → subscription, first invoice, first charge.
+2. **Renew:** a background job finds due subscriptions → next invoice → charge.
+3. **Charge:** call the payment provider; the fake provider randomly succeeds, declines or times out.
+4. **Dunning:** retry failed payments after 1, 3 and 7 days; after the last failure, cancel.
+5. **Cancel:** immediately or at period end.
+6. **Change plan:** upgrade or downgrade, with proration.
+7. **Events:** `invoice.paid` and `payment.failed` are published to a broker; a consumer sends notifications.
+8. **Queries:** billing history, invoice detail, monthly revenue.
+9. **AI:** "explain my bill" and "why did my payment fail?", from real invoice and payment data.
+
+**The fake payment provider** is a feature, not a shortcut: it fails on purpose (configurable decline and
+timeout rates) so the retry, idempotency and recovery logic is exercised for real.
+
+## Edge cases
+
+Most of the design effort goes into these cases, not the happy path. The hardest ones are marked **(key)**.
+
+| Area | Edge case | How the service handles it |
+| --- | --- | --- |
+| Plan catalog | A plan's price changes while customers are subscribed | Plans are immutable: create a new plan version; existing subscribers keep their price |
+| Plan catalog | A plan is deleted while it has active subscriptions | Archive instead of delete: no new signups, existing ones continue |
+| Plan catalog | Price is negative or has more than 2 decimals | Reject at validation with a clear error |
+| Customers and payment methods | The same customer is created twice (double click, client retry) | Idempotency key on create, plus a unique constraint on email |
+| Customers and payment methods | The card on file expires | Charge fails as a decline; dunning starts; the customer is asked to update the card |
+| Customers and payment methods | The default card is removed while a subscription is active | Block the removal, or require a replacement first |
+| Subscriptions | The client sends "subscribe" twice | Idempotency key returns the first result; only one active subscription per customer and plan |
+| Subscriptions | The first charge fails at signup | No active subscription is created; the API returns the decline reason |
+| Subscriptions | Cancel an already canceled subscription, or renew a canceled one | The state machine rejects invalid transitions with a clear error |
+| Subscriptions | "Cancel at period end", then the customer changes their mind | Allow undoing the cancellation until the period ends |
+| Invoicing | **(key)** Subscribed on Jan 31: when is the next renewal? | Feb 28/29, then back to the 31st when it exists; store the original anchor day and test it |
+| Invoicing | Period boundaries and time zones | Every timestamp in UTC; the period end is defined precisely |
+| Invoicing | Line items don't add up to the total after rounding | `BigDecimal`, round once per line, and a test that total = sum of lines |
+| Invoicing | Someone edits an invoice after it was sent | Open invoices are immutable: void and issue a new one |
+| Invoicing | Free plan or a 100% discount | Zero-amount invoice is marked paid with no charge |
+| Payments | **(key)** The provider times out: did the charge go through or not? | Don't retry blindly. Retry with the same idempotency key, or ask the provider for the result first |
+| Payments | **(key)** The charge succeeded but the service crashed before saving it | Record the attempt before calling the provider; a reconciliation job checks unresolved attempts with the provider |
+| Payments | Different kinds of decline | Retry soft declines (insufficient funds); never retry hard ones (stolen card, closed account) |
+| Renewals | **(key)** Two workers try to renew the same subscription | Lock the row (`SELECT ... FOR UPDATE SKIP LOCKED`); a unique constraint on (subscription, period) as the last line of defense |
+| Renewals | The job crashes halfway through the batch | Each subscription is renewed independently, so a rerun picks up only what's left |
+| Renewals | The service was down for 3 days | Catch up on missed renewals, but bill each period once |
+| Renewals | The customer cancels while their renewal is running | The lock prevents the race; status is checked again inside the transaction |
+| Retries and dunning | The customer updates their card during dunning | Retry right away with the new card instead of waiting for the next scheduled try |
+| Retries and dunning | The invoice gets paid while a retry is still scheduled | Before every retry, check that the invoice is still open |
+| Retries and dunning | The subscription is canceled while retries are pending | Cancel the pending retries; never charge a canceled subscription |
+| Safety | The same idempotency key arrives with a different request body | Reject it (409 or 422); it is most likely a client bug |
+| Safety | How long are idempotency keys kept? | 24 hours, documented |
+| Events and notifications | **(key)** The database commit succeeds but publishing the event fails | Outbox pattern: write the event in the same transaction, publish it separately |
+| Events and notifications | The same event is delivered twice | Consumers deduplicate by event id |
+| Events and notifications | Events arrive out of order | Consumers check current state (invoice status) instead of trusting order |
+| Events and notifications | The email service is down | Retry in the consumer; billing never waits on email |
+| Billing history and reports | A customer has thousands of invoices | Paginate every list endpoint |
+| Billing history and reports | Which month does revenue belong to? | By paid date, in UTC; voided invoices excluded |
+| Plan changes | Upgrade in the middle of a period | Charge the prorated difference for the remaining days; one rounding rule, tested |
+| Plan changes | Downgrade in the middle of a period | Credit the difference to the next invoice instead of refunding |
+| Plan changes | Change plan while past due | Blocked until the open invoice is paid |
+| AI assistant | The model invents an amount or a date | Answers only from data the service passes in; numbers come from the database, not the model |
+| AI assistant | A customer asks about someone else's invoice | Data is loaded only for the authenticated customer before calling the model |
+| AI assistant | The LLM API is slow or down | Time out and return a plain summary built from the data |
+
+## Architecture and project structure
+
+A **modular monolith**: one deployable application, split into modules by business area, with a
+**hexagonal** (ports and adapters) structure inside each module. The domain logic sits in the center with no
+framework code; databases, HTTP and the payment provider connect through interfaces.
+
+```
+src/main/java/com/alonlerner/billing/
+  BillingApplication.java
+  billing/                       # module: plans, customers, subscriptions, invoices
+    domain/                      # entities, value objects, state machines (no Spring, no JPA)
+    application/                 # use cases: SubscribeCustomer, RenewSubscriptions, CancelSubscription
+    port/                        # interfaces: SubscriptionRepository, InvoiceRepository, EventPublisher
+    adapter/in/web/              # REST controllers + request/response DTOs
+    adapter/in/scheduler/        # renewal and retry jobs (stage 2)
+    adapter/out/persistence/     # JPA entities, Spring Data repositories, entity <-> domain mappers
+    BillingApi.java              # public API other modules may call
+  payments/                      # module: payment methods, payment attempts, provider
+    domain/  application/  port/
+    adapter/out/provider/        # FakePaymentProvider (declines and timeouts on purpose)
+    adapter/out/persistence/
+    PaymentsApi.java             # charge(invoiceId, amount, paymentMethodId, idempotencyKey)
+  notifications/                 # module: event consumer + email stub (stage 3, extracted later)
+  shared/                        # Money, Email, IdGenerator, ID types
+  platform/                      # config (Clock, IdGenerator adapter), outbox publisher, error handling
+src/main/resources/
+  application.yml, application-local.yml
+  db/changelog/                  # Liquibase SQL changelogs
+src/test/java/com/alonlerner/billing/
+  ...                            # unit (domain), use case (fakes), integration (Testcontainers)
+docker-compose.yaml
+```
+
+**Boundary rule:** a module calls another module only through its `*Api` class, and never reads another
+module's tables. A Spring Modulith verification test fails the build if any code breaks this.
+
+**How modules talk:** billing → payments is a synchronous call (billing needs the charge result right away).
+Billing → notifications is asynchronous, through events and the outbox, because billing never waits on email.
+That asynchronous boundary is why notifications is the first module to be extracted into its own service.
+
+**Design rules from day one:**
+
+- Money is a `Money` value object (`BigDecimal` + currency) everywhere, never `double`.
+- The payment provider sits behind an interface, injected into use cases: the fake one in tests and development.
+- State changes only through methods that enforce the rules; no setting `status` directly.
+- Every write that charges money goes through one use case, so idempotency is added in one place.
+
+### First-draft API (stage 1)
+
+| Method | Path | Does |
+| --- | --- | --- |
+| POST | `/customers` | Create a customer |
+| POST | `/customers/{id}/payment-methods` | Add a fake card |
+| POST | `/plans` | Create a plan |
+| GET | `/plans` | List plans |
+| POST | `/subscriptions` | Subscribe: creates subscription + first invoice + charge |
+| GET | `/subscriptions/{id}` | Subscription status and current period |
+| POST | `/subscriptions/{id}/cancel` | Cancel now or at period end |
+| GET | `/customers/{id}/invoices` | Billing history |
+| GET | `/invoices/{id}` | Invoice detail with payment attempts |
+
+## Tech stack decisions
+
+Every component was chosen against at least two alternatives.
+
+| Component | Choice | Alternatives considered | Why this one | Trade-off accepted |
+| --- | --- | --- | --- | --- |
+| Architecture | Modular monolith, hexagonal inside each module; extract notifications in stage 3 | Layered monolith; microservices from day one | Clear business boundaries and a domain testable without a database; one transaction for charge + save; services extracted where an async boundary already exists | More structure and mapping code up front; boundaries need a Spring Modulith test to stay enforced |
+| Language and framework | Java 21 + Spring Boot | Python + FastAPI; C# + ASP.NET Core | Strong typing protects money and state; mature transaction, locking and messaging support; the standard stack for financial backends | Slower start and more boilerplate than Python; Spring's learning curve |
+| Build tool | Maven | Gradle; Gradle multi-module | The default in enterprise codebases; every `pom.xml` reads the same | Slower builds and verbose XML; module boundaries enforced by a test, not by the build |
+| Database | PostgreSQL | MySQL; Oracle (MongoDB ruled out: billing needs multi-row transactions) | Strong transactions, `SELECT ... FOR UPDATE SKIP LOCKED` for workers, exact `NUMERIC` for money | Not Oracle, which some banks run; the concepts (isolation, locks, indexes) carry over |
+| API layer | REST with Spring Web | GraphQL; gRPC | Simple for any client; one inbound adapter per module | No strongly typed contract like gRPC; fixed response shapes instead of GraphQL's flexible queries, which this API doesn't need |
+| Data access | Spring Data JPA with Hibernate; a native `SKIP LOCKED` query for renewals; JPA entities separate from domain objects | jOOQ; plain JdbcTemplate | Fast CRUD; explicit SQL where locking matters; the domain stays free of JPA | Hidden SQL (N+1 queries, lazy-loading errors) must be watched with SQL logging; mapping code between entities and domain objects |
+| Database migrations | Liquibase with SQL-format changelogs; Hibernate in `validate` mode | Flyway; Hibernate auto-generated schema | Plain Postgres SQL with versioned history; `validate` catches entity/schema drift at startup | A little more setup than Flyway. Auto-generated schema rejected: no history and it can alter data silently |
+| Testing | JUnit 5 + AssertJ; Mockito sparingly (hand-written fakes preferred); Testcontainers | H2 in-memory database; embedded Postgres | Domain tests need no mocks; integration tests run on real Postgres, so locking and money behave exactly as in production | Docker required; each test run spends a few seconds starting containers |
+| Containers and local setup | Docker + Docker Compose; multi-stage Dockerfile; Kubernetes manifests on kind in stage 4 | Local Kubernetes from day one; Podman | One command runs the whole system; Testcontainers needs Docker anyway | No production-like orchestration until stage 4; Docker Desktop is memory-heavy once Kafka runs |
+| Background jobs | Spring `@Scheduled` + `SKIP LOCKED`; retry timing stored in own tables (`next_retry_at`) | Quartz; Temporal | No extra library; many app copies can run with no overlap; the locking logic is explicit | Batching, error handling and lag monitoring are built by hand; no durable workflow engine (Temporal is the larger-scale answer) |
+| Message broker (stage 3) | Kafka locally (Docker Compose, Testcontainers); no MSK on AWS | RabbitMQ; AWS SQS + SNS | Fits events ("this happened") and allows replay | More concepts and heavier to run; at-least-once delivery means consumers must deduplicate; the AWS setup differs from local (no broker, or an SQS adapter behind the same `EventPublisher` port) |
+| Idempotency and cache | Idempotency keys in a Postgres table (stage 2); Redis caches the plan catalog (stage 3) | Redis for both; Postgres only, no cache | The key is saved in the same transaction as the charge, so a crash can't cause a double charge (Redis keys could); cache only where staleness is harmless, measured before and after | Two systems to run; a scheduled job deletes old keys, which Redis would expire on its own |
+| API documentation | springdoc-openapi (spec + Swagger UI) | Contract-first OpenAPI; Postman collection | Generated from the controllers, never stale; the API can be tried in a browser | The spec follows the code instead of being designed first |
+| CI/CD | GitHub Actions | GitLab CI; Jenkins | Next to the code, free for public repos; the pipeline YAML is written by hand (build, tests, image, deploy) | Tied to GitHub |
+| Cloud (stage 4) | AWS ECS Fargate + RDS Postgres; budget alert first; torn down after demos | AWS App Runner; AWS EKS | A real production pattern (IAM, networking, secrets, logs) within free-tier credits | Costs money while running; no managed Kubernetes (covered locally with kind) |
+| Observability | Micrometer + Prometheus + Grafana; OpenTelemetry tracing once notifications is extracted; structured JSON logs | ELK stack; CloudWatch only | Metrics for charges, declines, retries and job lag; tracing across services | More containers to run locally; log search weaker than ELK |
+| LLM (stage 5) | Hosted API + a templated summary as fallback | Local model via Ollama; template only | Best answers with little setup; numbers always come from the database; the fallback covers the LLM-down case | Per-call cost and an external dependency; the customer's own invoice data leaves the system for the API call |
+
+## Schema decisions
+
+| # | Decision | Chosen | Alternatives considered | Why, and the trade-off accepted |
+| --- | --- | --- | --- | --- |
+| 1 | ID type (all tables) | UUIDv7, generated in Java behind an `IdGenerator` interface | UUIDv4; BIGSERIAL | Unguessable, the domain has the ID before saving, and time-ordered so index inserts stay sequential. Cost: 16 bytes, a small library, and the ID reveals its creation time |
+| 2 | Customer email | Unique and case-insensitive: `lower(email)` unique index; emails stored normalized by an `Email` value object | Not unique (B2B accounts); `citext` column type | Blocks duplicate customers before idempotency keys exist (stage 2). Cost: one billing account per email; in B2B this would be dropped in favor of idempotency |
+| 3 | Deleting customers | No delete endpoint; personal data anonymized on a privacy (GDPR) request, financial rows kept | Hard delete; soft delete | Billing history must be kept, and foreign keys would block deletes anyway. No filter to forget on every query |
+| 4 | Customer name | One `name` field | First + last name; legal name + display name | Works for every naming convention and for companies; invoices only need one name. Cost: no reliable first name for email greetings |
+| 5 | Plan price changes | Plans are immutable: a price change creates a new plan and archives the old one. Invoice lines snapshot plan name, amount and currency | Update in place; separate products and prices tables | Existing subscribers keep their price, history stays intact, and invoices never change after the fact. Cost: one product appears as several plan rows, so reporting by product needs grouping |
+| 6 | Money storage | `NUMERIC(12,2)` columns; a `Money` value object (amount + currency) enforces rounding | `BIGINT` minor units (cents); `NUMERIC(19,4)` | Exact, readable in SQL, maps to `BigDecimal`. Cost: assumes 2 decimal places, which breaks for currencies like the yen (0) or the Bahraini dinar (3); fine while multi-currency is out of scope |
+| 7 | Billing interval | `VARCHAR` with a CHECK (MONTH, YEAR); Java enum stored with `@Enumerated(EnumType.STRING)`, never ORDINAL | Native Postgres ENUM; interval unit + count | Readable, keeps bad data out, easy to change with a new changeset. Native ENUMs can't drop values and need extra Hibernate mapping. Cost: no "every 3 months" plans yet |
+| 8 | Archiving plans | `status` column (ACTIVE, ARCHIVED) with a CHECK | `is_active` boolean; `archived_at` timestamp; status + `archived_at` | Clear in queries and open to more states (e.g. DRAFT) without a redesign. Cost: doesn't record when a plan was archived |
+| 9 | Plan name uniqueness | Partial unique index on `lower(name) WHERE status = 'ACTIVE'` | No constraint; unique across all plans | One active "Pro" at a time while archived versions coexist, which fits immutable plans. Cost: a price change must archive the old plan before creating the new one, in the same transaction |
+| 10 | Free plans | A free plan is a $0 plan (`price_amount >= 0`); $0 invoices are marked paid without calling the provider | Require price > 0 and treat free users as having no subscription; allow $0 but skip invoices | One code path for every plan; free users keep history and upgrade by changing plans. The $0 rule lives in one place, the charge step. Cost: $0 invoices in the data |
+| 11 | Who sets `created_at` | Java sets it through an injected `Clock`; `DEFAULT now()` stays as a safety net for rows inserted by hand. The domain never calls `Instant.now()` directly | Database only; Java only | Tests control time with a fixed `Clock`, so date edge cases (Jan 31 renewal, 3-day outage) are deterministic. Cost: relies on code to set it, and app server clocks can differ slightly |
+| 12 | `updated_at` and `version` | Both on customers and plans; `version` drives optimistic locking with JPA `@Version` | Customers only; neither until needed | Lost updates are caught from day 1 and no migration later. Optimistic locking for rare conflicts (edits), pessimistic `SELECT ... FOR UPDATE` for frequent ones (renewal workers). Cost: two barely-used columns on plans |
+| 13 | Where validation lives | Both: the domain validates first with clear errors; CHECK constraints and unique indexes are the last line of defense. Uniqueness is enforced only by the database, and the code turns the violation into a clean error | Domain only; database only | Defense in depth: bad data can't arrive through manual fixes or bugs. A check-then-insert in Java races under concurrency, so only the index guarantees uniqueness. Cost: rules duplicated in two places; integration tests catch drift |
+| 14 | Indexes | Only primary keys and the two unique indexes for now. For later tables: every foreign key gets an index; other indexes only when `EXPLAIN ANALYZE` shows a query needs one | Add likely indexes up front | Existing indexes cover every stage 1 query; each extra index slows writes and must be justified. Postgres doesn't index foreign keys automatically, so joins and parent deletes need them |
+| 15 | Currency column | `VARCHAR(3)` with `CHECK (currency IN ('USD', 'EUR', 'ILS'))`; `Money` uses `java.util.Currency` | `CHAR(3)` + format CHECK; `VARCHAR(3)` + format CHECK; currencies table | Every accepted currency has 2 decimals, so `NUMERIC(12,2)` is correct for all of them; no CHAR padding or special Hibernate mapping. Cost: a new currency needs a migration, which is where minor units get revisited |
+| 16 | Who refreshes `updated_at` | The app: Spring Data auditing (`@LastModifiedDate`) with a `DateTimeProvider` that reads the `Clock` | Database trigger; trigger only when the app didn't set it | Keeps the single rule that time comes from the `Clock`, so tests control it; a trigger would override the app's value and hide behavior from the Java code. Cost: manual SQL updates must set `updated_at` themselves |
+| 17 | Constraint naming | Every constraint named: `pk_`, `uq_`, `ck_`, `fk_`, `ix_` prefixes | Postgres auto-generated names | Migrations that change a rule don't depend on generated names, and violations map to clear API errors. Cost: a little more SQL |
+
+## Future improvements
+
+- **Soft delete for customers:** add `status` (ACTIVE / CLOSED) or `deleted_at` when a real "close account"
+  feature exists. Every query must then filter closed customers, and a closed customer's email may need to become
+  reusable (a partial unique index on active customers only).
+- **Display name for customers:** an optional `display_name` beside the legal name, for email greetings and
+  B2B customers that are companies.
+- **Products and prices:** split plans into a `products` table ("Pro" once) and a `prices` table (each price
+  over time), as Stripe does. Cleaner reporting by product and natural price versioning, at the cost of two
+  tables and more joins.
+- **Money in minor units:** store amounts as `BIGINT` minor units plus a currency exponent table before
+  supporting currencies with 0 or 3 decimal places.
+- **Interval count:** add `interval_count` (default 1) beside the unit to support quarterly or every-2-weeks
+  plans; existing rows stay valid.
+- **Archive timestamp:** add `archived_at` beside `status` for audits, with a CHECK that status is ARCHIVED
+  exactly when `archived_at` is set; one migration can backfill it.
+- **Pinned image versions:** local development floats on `postgres:17` (minor releases are bug and security
+  fixes only). In production, pin an exact version or image digest and bump it deliberately through CI, using
+  the same version in Docker Compose and Testcontainers.
+- **Connection pool sizing:** Hikari defaults (10 connections, 30-second wait) are fine for now. Size the pool
+  deliberately in stage 2, when renewal workers share connections with API requests (consider a separate pool
+  for workers), and in stage 4, where app copies times pool size must stay under the RDS connection limit.
+- **Securing Actuator:** only `health` and `info` are exposed, with no health details. When Spring Security or a
+  public deployment arrives (stage 4), decide who can see each endpoint, and expose `prometheus` behind
+  authentication.
+
+## Stage plan
+
+**Stage 1: Core**
+
+- [x] Repo, README, Docker Compose, Postgres + Liquibase migrations
+- [ ] Domain layer: `Money`, `Email`, `IdGenerator`, `Plan`, `Customer`
+- [ ] Customers, plans, payment methods, subscriptions, invoices: persistence and REST API
+- [ ] Subscribe flow with a direct (synchronous) charge through the fake provider
+- [ ] Subscription and invoice state machines
+- [ ] Unit tests + integration tests against Postgres
+
+**Stage 2: Reliability**
+
+- [ ] Renewal job and retry worker
+- [ ] Retries with backoff, dunning schedule, past_due → canceled
+- [ ] Idempotency keys on charge requests (no double charging)
+- [ ] Concurrency safety: two workers can't renew the same subscription
+
+**Stage 3: Events and caching**
+
+- [ ] Outbox table, publisher, `invoice.paid` / `payment.failed` events on Kafka
+- [ ] Notifications extracted into a separate service consuming the events
+- [ ] Redis: cache the plan catalog (measure latency before and after)
+
+**Stage 4: Production**
+
+- [ ] CI: build and tests on every push (GitHub Actions)
+- [ ] Deploy to AWS (ECS Fargate + RDS Postgres)
+- [ ] Structured logs, metrics and tracing
+- [ ] Kubernetes manifests for the same setup, running locally on kind
+
+**Stage 5: Extras**
+
+- [ ] AI "explain my bill" endpoint
+- [ ] Plan changes with proration
+- [ ] Monthly revenue report
