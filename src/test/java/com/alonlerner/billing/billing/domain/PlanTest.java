@@ -50,6 +50,12 @@ class PlanTest {
         assertInvalid(() -> create(name, PRICE, BillingInterval.MONTH), "plan.name_required");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"\0", "Pr\0o", "Pr\no", "Pr\177o", "Pr\uD800o", "Pr\uDC00o", "\uDC00\uD800"})
+    void rejectsCharactersThatCannotBeStored(String name) {
+        assertInvalid(() -> create(name, PRICE, BillingInterval.MONTH), "plan.name_invalid");
+    }
+
     @Test
     void limitsTheNameTo100Characters() {
         assertThat(create(" " + "a".repeat(100) + " ", PRICE, BillingInterval.MONTH).name()).hasSize(100);

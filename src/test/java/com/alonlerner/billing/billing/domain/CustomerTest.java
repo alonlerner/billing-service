@@ -41,6 +41,12 @@ class CustomerTest {
         assertRejected(() -> Customer.create(ids, clock, name, EMAIL), "customer.name_required");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"\0", "Da\0na", "Da\nna", "Da\177na", "Da\uD800na", "Da\uDC00na", "\uDC00\uD800"})
+    void rejectsCharactersThatCannotBeStored(String name) {
+        assertRejected(() -> Customer.create(ids, clock, name, EMAIL), "customer.name_invalid");
+    }
+
     @Test
     void limitsNameTo200CodePoints() {
         String longest = "😀".repeat(200);

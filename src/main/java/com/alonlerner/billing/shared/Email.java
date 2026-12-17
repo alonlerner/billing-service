@@ -35,7 +35,8 @@ public record Email(String value) {
     }
 
     private static boolean isWellFormed(String value) {
-        if (value.chars().anyMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c))) {
+        if (value.codePoints().anyMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c)
+                || Character.isISOControl(c) || Character.getType(c) == Character.SURROGATE)) {
             return false;
         }
         int at = value.indexOf('@');

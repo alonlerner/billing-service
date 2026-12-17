@@ -96,6 +96,12 @@ public final class Plan {
             throw new DomainValidationException("plan.name_required", "Plan name is required");
         }
         String stripped = name.strip();
+        // Postgres cannot store NUL or half of a surrogate pair, and no name needs a control character.
+        // codePoints() joins whole pairs, so only an unpaired half has the SURROGATE type.
+        if (stripped.codePoints()
+                .anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.SURROGATE)) {
+            throw new DomainValidationException("plan.name_invalid", "Plan name contains invalid characters");
+        }
         // Count code points, as VARCHAR(100) does, not UTF-16 units.
         if (stripped.codePointCount(0, stripped.length()) > MAX_NAME_LENGTH) {
             throw new DomainValidationException("plan.name_too_long",

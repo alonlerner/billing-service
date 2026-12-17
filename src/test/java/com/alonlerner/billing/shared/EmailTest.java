@@ -44,7 +44,8 @@ class EmailTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "no-at-sign.com", "a@@b.com", "a@b@c.com", "@b.com", "a@", "a b@c.com", "a@b .com",
-            "a b@c.com", "a@localhost", "a@.com", "a@com."})
+            "a b@c.com", "a@localhost", "a@.com", "a@com.",
+            "a\0b@c.com", "a@b\0.com", "a\177b@c.com", "a\uD800b@c.com", "a@b\uDC00.com"})
     void rejectsMalformedAddresses(String raw) {
         assertRejected(() -> Email.of(raw), "email.invalid");
     }
