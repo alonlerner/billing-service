@@ -2,8 +2,10 @@ package com.alonlerner.billing.shared;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.Currency;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
@@ -60,6 +62,28 @@ class MoneyTest {
     @Test
     void rejectsMoreThanTwoDecimalsInsteadOfRounding() {
         assertRejected(() -> Money.of("12.345", "USD"), "money.too_many_decimals");
+    }
+
+    /** Rescaling such a value takes minutes, so it must be rejected without doing that. */
+    @ParameterizedTest
+    @ValueSource(strings = {"1E-100000000", "-1E-100000000"})
+    void rejectsATinyExponentQuickly(String amount) {
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> assertRejected(() -> Money.of(amount, "USD"), "money.too_many_decimals"));
+    }
+
+    @Test
+    void acceptsZeroWrittenWithATinyExponent() {
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> assertThat(Money.of("0E-100000000", "USD")).isEqualTo(Money.zero(USD)));
+    }
+
+    @Test
+    void rejectsTextLongerThan32Characters() {
+        String longest = "1." + "0".repeat(30);
+
+        assertThat(Money.of(longest, "USD")).isEqualTo(Money.of("1", "USD"));
+        assertRejected(() -> Money.of(longest + "0", "USD"), "money.invalid_amount");
     }
 
     @Test

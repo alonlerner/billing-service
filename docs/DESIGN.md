@@ -351,3 +351,10 @@ Decisions made during implementation, newest last. Each entry: decision, options
 | --- | --- | --- | --- | --- |
 | D20 | Characters that can't be stored, in names and emails | The domain rejects control characters and unpaired surrogates (`customer.name_invalid`, `plan.name_invalid`, `email.invalid`) | Leave them to the database | Postgres cannot store NUL, so the insert failed with a 500 for a client mistake (D16), and an unpaired surrogate was silently saved as `?`. Cost: one more rule in each class, and a name can't contain a tab or a line break |
 | D21 | Timestamp precision | The `Clock` bean ticks in microseconds, as `TIMESTAMPTZ` stores them | Truncate in each `create` factory | A value returned on create matches the value read back later, fixed in one place for every entity. Cost: code that uses another clock has to handle precision itself |
+
+### 2026-12-17: Input safety before the plan endpoints
+
+| # | Decision | Chosen | Alternatives considered | Why, and what we gave up |
+| --- | --- | --- | --- | --- |
+| D22 | Amounts that are expensive to process | `Money` counts decimals before rescaling, and amount text over 32 characters is rejected (`money.invalid_amount`) | Leave it | Rescaling `"1E-100000000"` held a thread for more than 20 seconds, so a few requests could stall the service. Cost: an absurdly long but valid spelling of an amount is rejected |
+| D23 | JSON types for string fields (implemented with the plan endpoints) | Strings only, on every string field: a number or boolean is a 400 `request.malformed` | Strict for `amount` only; accept numbers | One consistent contract that matches D13, set while there are no clients; loosening it later is safe, tightening it would not be. Cost: a client that sends `"name": 123` or `"amount": 12.50` must quote it |

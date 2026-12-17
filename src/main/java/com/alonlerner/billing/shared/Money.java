@@ -20,6 +20,9 @@ public record Money(BigDecimal amount, Currency currency) {
     /** Exclusive bound on the absolute amount, so every value fits NUMERIC(12,2). */
     private static final BigDecimal LIMIT = BigDecimal.TEN.pow(10);
 
+    /** No realistic amount is longer as text, and parsing gets slower as the text grows. */
+    private static final int MAX_TEXT_LENGTH = 32;
+
     public Money {
         if (amount == null) {
             throw new DomainValidationException("money.amount_required", "Amount is required");
@@ -33,12 +36,13 @@ public record Money(BigDecimal amount, Currency currency) {
         if (amount.abs().compareTo(LIMIT) >= 0) {
             throw new DomainValidationException("money.amount_out_of_range", "Amount is too large: " + amount);
         }
-        try {
-            amount = amount.setScale(currency.getDefaultFractionDigits(), RoundingMode.UNNECESSARY);
-        } catch (ArithmeticException e) {
+        // Count the decimals before rescaling: rescaling a value such as 1E-100000000 takes minutes.
+        BigDecimal exact = amount.stripTrailingZeros();
+        if (exact.scale() > currency.getDefaultFractionDigits()) {
             throw new DomainValidationException("money.too_many_decimals",
                     "Amount has more decimals than " + currency.getCurrencyCode() + " allows: " + amount);
         }
+        amount = exact.setScale(currency.getDefaultFractionDigits());
     }
 
     public static Money of(BigDecimal amount, Currency currency) {
@@ -89,6 +93,10 @@ public record Money(BigDecimal amount, Currency currency) {
     private static BigDecimal parseAmount(String amount) {
         if (amount == null) {
             throw new DomainValidationException("money.amount_required", "Amount is required");
+        }
+        if (amount.length() > MAX_TEXT_LENGTH) {
+            throw new DomainValidationException("money.invalid_amount",
+                    "Amount is longer than " + MAX_TEXT_LENGTH + " characters");
         }
         try {
             return new BigDecimal(amount);
