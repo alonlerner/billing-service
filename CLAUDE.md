@@ -26,9 +26,9 @@ Modules call each other only through their `*Api` class and never read another m
 
 ## Conventions
 - IDs: UUIDv7 from the `IdGenerator` port. Never `UUID.randomUUID()` in the domain.
-- Time: inject `java.time.Clock` (the bean is `Clock.systemUTC()`). Never call `Instant.now()`,
-  `LocalDate.now()` or `LocalDateTime.now()` directly. Timestamps are `Instant`; any `LocalDate` is
-  derived from an `Instant` in UTC. Hibernate's JDBC time zone is UTC.
+- Time: inject `java.time.Clock` (the bean is UTC and ticks in microseconds, as Postgres stores time).
+  Never call `Instant.now()`, `LocalDate.now()` or `LocalDateTime.now()` directly. Timestamps are
+  `Instant`; any `LocalDate` is derived from an `Instant` in UTC. Hibernate's JDBC time zone is UTC.
 - `updated_at` is set by Spring Data auditing (`@LastModifiedDate`) through a `DateTimeProvider`
   that reads the `Clock`.
 - Money: the `Money` value object (`BigDecimal` + `java.util.Currency`). Never `double` or `float`.
