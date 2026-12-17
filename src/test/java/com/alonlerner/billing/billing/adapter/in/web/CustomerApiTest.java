@@ -7,8 +7,11 @@ import com.jayway.jsonpath.JsonPath;
 import java.io.UnsupportedEncodingException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
@@ -19,6 +22,7 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
+@ExtendWith(OutputCaptureExtension.class)
 class CustomerApiTest {
 
     @Autowired
@@ -73,6 +77,17 @@ class CustomerApiTest {
     @Test
     void rejectsANumberWhereTextIsExpected() {
         assertProblem(create("{\"name\": 123, \"email\": \"dana@example.com\"}"), 400, "request.malformed");
+    }
+
+    /** The database's error message quotes the duplicate value, so Hibernate must not log it. */
+    @Test
+    void keepsATakenEmailOutOfTheLogs(CapturedOutput output) {
+        String json = "{\"name\": \"Dana\", \"email\": \"private.person@example.com\"}";
+        assertThat(create(json)).hasStatus(201);
+
+        assertThat(create(json)).hasStatus(409);
+
+        assertThat(output).doesNotContain("private.person");
     }
 
     @Test

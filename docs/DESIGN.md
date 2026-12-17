@@ -358,3 +358,9 @@ Decisions made during implementation, newest last. Each entry: decision, options
 | --- | --- | --- | --- | --- |
 | D22 | Amounts that are expensive to process | `Money` counts decimals before rescaling, and amount text over 32 characters is rejected (`money.invalid_amount`) | Leave it | Rescaling `"1E-100000000"` held a thread for more than 20 seconds, so a few requests could stall the service. Cost: an absurdly long but valid spelling of an amount is rejected |
 | D23 | JSON types for string fields (implemented with the plan endpoints) | Strings only, on every string field: a number or boolean is a 400 `request.malformed` | Strict for `amount` only; accept numbers | One consistent contract that matches D13, set while there are no clients; loosening it later is safe, tightening it would not be. Cost: a client that sends `"name": 123` or `"amount": 12.50` must quote it |
+
+### 2026-12-17: Personal data in logs
+
+| # | Decision | Chosen | Alternatives considered | Why, and what we gave up |
+| --- | --- | --- | --- | --- |
+| D24 | Customer emails in database error logs | Turn off Hibernate's `org.hibernate.orm.jdbc.error` logger | Leave it on | A duplicate signup logged `Key (lower(email::text))=(...)`, putting personal data in the logs for an expected 409. Cost: Hibernate's other database warnings are lost too. An unexpected database error is still logged in full by the API's error handler, and may quote values |
