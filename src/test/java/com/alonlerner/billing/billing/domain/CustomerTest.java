@@ -60,6 +60,18 @@ class CustomerTest {
     }
 
     @Test
+    void restoresAStoredCustomerAsGiven() {
+        CustomerId id = new CustomerId(ids.newId());
+
+        Customer customer = Customer.restore(id, "Dana Cohen", EMAIL, NOW);
+
+        assertThat(customer.id()).isEqualTo(id);
+        assertThat(customer.name()).isEqualTo("Dana Cohen");
+        assertThat(customer.email()).isEqualTo(EMAIL);
+        assertThat(customer.createdAt()).isEqualTo(NOW);
+    }
+
+    @Test
     void isIdentifiedByItsId() {
         Customer first = Customer.create(ids, clock, "Dana", EMAIL);
         Customer second = Customer.create(ids, clock, "Dana", EMAIL);

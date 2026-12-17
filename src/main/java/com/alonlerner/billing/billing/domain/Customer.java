@@ -32,6 +32,11 @@ public final class Customer {
         return new Customer(new CustomerId(ids.newId()), validName, email, clock.instant());
     }
 
+    /** Rebuilds a stored customer as it was saved. No validation: the values passed it on creation. */
+    public static Customer restore(CustomerId id, String name, Email email, Instant createdAt) {
+        return new Customer(id, name, email, createdAt);
+    }
+
     public CustomerId id() {
         return id;
     }
