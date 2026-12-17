@@ -178,17 +178,24 @@ That asynchronous boundary is why notifications is the first module to be extrac
 
 ### First-draft API (stage 1)
 
+Every path is under `/v1` (D18). Errors are Problem Details with a `code` (D15, D16), and lists are paginated
+with a cursor (D14).
+
 | Method | Path | Does |
 | --- | --- | --- |
-| POST | `/customers` | Create a customer |
-| POST | `/customers/{id}/payment-methods` | Add a fake card |
-| POST | `/plans` | Create a plan |
-| GET | `/plans` | List plans |
-| POST | `/subscriptions` | Subscribe: creates subscription + first invoice + charge |
-| GET | `/subscriptions/{id}` | Subscription status and current period |
-| POST | `/subscriptions/{id}/cancel` | Cancel now or at period end |
-| GET | `/customers/{id}/invoices` | Billing history |
-| GET | `/invoices/{id}` | Invoice detail with payment attempts |
+| POST | `/v1/customers` | Create a customer |
+| GET | `/v1/customers/{id}` | Customer detail |
+| POST | `/v1/customers/{id}/payment-methods` | Add a fake card |
+| POST | `/v1/plans` | Create a plan |
+| GET | `/v1/plans` | List plans, optionally by status |
+| GET | `/v1/plans/{id}` | Plan detail |
+| POST | `/v1/plans/{id}/archive` | Archive a plan: no new signups, existing subscriptions continue |
+| POST | `/v1/plans/{id}/change-price` | Archive the plan and create its successor with the new price, in one transaction |
+| POST | `/v1/subscriptions` | Subscribe: creates subscription + first invoice + charge |
+| GET | `/v1/subscriptions/{id}` | Subscription status and current period |
+| POST | `/v1/subscriptions/{id}/cancel` | Cancel now or at period end |
+| GET | `/v1/customers/{id}/invoices` | Billing history |
+| GET | `/v1/invoices/{id}` | Invoice detail with payment attempts |
 
 ## Tech stack decisions
 
@@ -323,3 +330,17 @@ Decisions made during implementation, newest last. Each entry: decision, options
 | D8 | What follows `shared/` and `Plan` | The `Customer` domain class | `Plan` persistence first | Finishes the domain item in a small step, and persistence can then cover both classes. Cost: mapping and database constraints are exercised later |
 | D9 | Changing a customer's name or email | No change methods yet | `rename` and `changeEmail` now | Nothing in the first-draft API calls them. Cost: they must be added with an update endpoint |
 | D10 | GDPR anonymization (schema decision 3) | Add it when a feature needs it | `anonymize()` now | Avoids choosing placeholder values with no use case to test them against. Cost: the rule lives only in this document for now |
+
+### 2026-12-17: Stage 1 persistence and REST API (customers and plans)
+
+| # | Decision | Chosen | Alternatives considered | Why, and what we gave up |
+| --- | --- | --- | --- | --- |
+| D11 | Scope of the persistence and REST work | Customers and plans first, with the shared pieces every endpoint reuses (error responses, auditing, pagination, test setup) | All five entities (adding payment methods, subscriptions, invoices) in one plan | Only customers and plans have a domain model and a schema; the others need their domain, a migration and state machines first. Cost: the stage item stays open, and the shared pieces are designed with only two entities in view |
+| D12 | Plan endpoints | Also `POST /v1/plans/{id}/archive` and `POST /v1/plans/{id}/change-price` | First-draft endpoints only (create, get, list) | The immutable-plan rule, the partial unique index and the flush order of a price change are tested on real Postgres now. Cost: a larger plan, and two action-style endpoints (the same style as `/subscriptions/{id}/cancel`) |
+| D13 | Money in JSON | `{"amount": "12.00", "currency": "USD"}`, the amount as a decimal string | A JSON number; integer minor units (as Stripe does) | Exact and identical to `Money` and `NUMERIC(12,2)`; JavaScript clients never turn it into a float. Cost: clients parse a string, and the format differs from Stripe's |
+| D14 | Pagination | Cursor by ID: `limit` and `startingAfter`, returning `{"data": [...], "hasMore": true}` | Offset (`page`/`size` with Spring Data `Pageable`); no pagination for plans yet | UUIDv7 IDs are time-ordered, so the primary key gives a stable order with no skips or duplicates when rows are added, and deep pages stay fast. Cost: no total count and no jumping to page N |
+| D15 | Error response format | RFC 9457 Problem Details (`application/problem+json`, Spring's `ProblemDetail`) plus a `code` field | A custom envelope, `{"error": {"code", "message"}}` | Spring builds it natively, and framework errors (unreadable JSON, 405, 415) share the same shape. Cost: standard fields (`type`, `title`) of little use |
+| D16 | HTTP status for bad input | 400 for unreadable requests and broken domain rules alike; 409 for conflicts (duplicates, invalid transitions, stale versions). An error reports only the first rule that failed: one `code`, no per-field list | 422 for broken domain rules, 400 only for unreadable requests | One status means "fix your request" and the `code` says what to fix, as in Stripe; the domain stops at the first broken rule. Cost: the status alone doesn't separate syntax errors from rule violations, and a request with several mistakes takes several round trips to fix |
+| D17 | Optimistic locking | `version` stays in the persistence adapter: an update changes the JPA entity loaded in the same transaction, Hibernate checks the version on flush, and a stale version returns 409 | Domain objects carry `version`, and the adapter merges with it | The domain stays free of persistence state, and stage 1 has no client-editable fields. Cost: it only catches overlapping transactions. A lost update across requests (a client reads, then writes later based on stale data) goes undetected; that needs ETag/If-Match later, which brings the version into the API |
+| D18 | URL versioning | `/v1` prefix on every path | No prefix, as in the first draft | Free to add now, and a breaking v2 can run beside v1 later, while adding a prefix afterwards would break every client. Cost: an extra path segment on every call |
+| D19 | Currency on a price change | `change-price` may change the currency: the successor plan takes the new `Money` as given | Same currency only (a different currency is rejected) | A price is amount plus currency, so moving a plan to another currency is a price change like any other, and existing subscribers keep the old plan. Cost: with one active plan per name, a plan can't be sold in two currencies at once (that needs products and prices, see Future improvements), and reports by plan name mix currencies across versions |
