@@ -60,6 +60,16 @@ Modules call each other only through their `*Api` class and never read another m
 
 ## How to work in this repo
 - For anything beyond a small change, propose a plan first and wait for approval.
-- Keep changes small; don't touch unrelated files.
-- Explain trade-offs when there's a design choice.
-- Don't add dependencies without asking.
+- Work in small steps. After each step, stop so I can review, run the tests, and commit. Keep changes small and don't touch unrelated files.
+- Don't add dependencies without asking. Show the exact version before adding it.
+
+## Decisions and trade-offs
+Before implementing each step, list the design decisions in that step that have real alternatives. For each one give:
+- the options (2-3, not more)
+- the trade-off of each, in one or two lines
+- your recommendation and why
+  Then stop and wait for my choice. Do not start coding the step until I answer.
+
+A decision needs my input if it is hard to reverse later (schema, public API, module boundaries, concurrency, money handling) or if reasonable engineers would split on it. For small reversible choices (naming, file layout, helper methods), decide yourself and list them in one line so I can object.
+
+After I decide, add an entry to the decision log in docs/DESIGN.md: the decision, the options considered, why we chose this, and what we gave up.

@@ -13,6 +13,7 @@ are in `CLAUDE.md`; this file holds the reasoning behind them.
 6. [Schema decisions](#schema-decisions)
 7. [Future improvements](#future-improvements)
 8. [Stage plan](#stage-plan)
+9. [Decision log](#decision-log)
 
 ## Product overview
 
@@ -151,7 +152,7 @@ src/main/java/com/alonlerner/billing/
     adapter/out/persistence/
     PaymentsApi.java             # charge(invoiceId, amount, paymentMethodId, idempotencyKey)
   notifications/                 # module: event consumer + email stub (stage 3, extracted later)
-  shared/                        # Money, Email, IdGenerator, ID types
+  shared/                        # Money, Email, IdGenerator, ID types used across modules
   platform/                      # config (Clock, IdGenerator adapter), outbox publisher, error handling
 src/main/resources/
   application.yml, application-local.yml
@@ -243,8 +244,9 @@ Every component was chosen against at least two alternatives.
 - **Display name for customers:** an optional `display_name` beside the legal name, for email greetings and
   B2B customers that are companies.
 - **Products and prices:** split plans into a `products` table ("Pro" once) and a `prices` table (each price
-  over time), as Stripe does. Cleaner reporting by product and natural price versioning, at the cost of two
-  tables and more joins.
+  over time and per currency), as Stripe does. Cleaner reporting by product, natural price versioning and one
+  plan sold in several currencies, at the cost of two tables and more joins. Until then a plan has exactly one
+  price and currency, so selling "Pro" in another currency means a separately named plan (for example "Pro EUR").
 - **Money in minor units:** store amounts as `BIGINT` minor units plus a currency exponent table before
   supporting currencies with 0 or 3 decimal places.
 - **Interval count:** add `interval_count` (default 1) beside the unit to support quarterly or every-2-weeks
@@ -297,3 +299,20 @@ Every component was chosen against at least two alternatives.
 - [ ] AI "explain my bill" endpoint
 - [ ] Plan changes with proration
 - [ ] Monthly revenue report
+
+## Decision log
+
+Decisions made during implementation, newest last. Each entry: decision, options considered, why, what we gave up.
+
+### 2026-12-16: Stage 1 domain layer
+
+| # | Decision | Chosen | Alternatives considered | Why, and what we gave up |
+| --- | --- | --- | --- | --- |
+| D1 | `Money` type | A Java `record` (amount + currency) | A final class with private fields | Immutable and value-based equality with almost no code, and it is a plain value object. Cost: the canonical constructor is public, so validation and normalization must live inside it |
+| D2 | Decimal places in `Money` | Normalize to scale 2 with `RoundingMode.UNNECESSARY`: a value with more than 2 decimals is rejected, not rounded | Round silently to 2 decimals | A wrong price never changes quietly; the caller sees the error. Cost: callers must round on purpose where rounding is intended (proration, later) |
+| D3 | Rounding mode constant | `HALF_UP`, defined once as the rounding constant for deliberate rounding | `HALF_EVEN` (banker's rounding) | Matches what customers and invoices expect (0.5 rounds up). Cost: over very large volumes `HALF_EVEN` gives less bias; irrelevant at this scale |
+| D4 | Archiving an already archived plan | Throws `InvalidStateTransitionException` | Treat it as a no-op | Same rule as the other state machines: an invalid transition is an error the caller should hear about. Cost: a client that retries an archive request gets an error on the retry, which idempotency keys address later |
+| D5 | Domain exceptions | A `DomainException` base class with `DomainValidationException` and `InvalidStateTransitionException` beneath it | One exception type for everything; plain `IllegalArgumentException` and `IllegalStateException` | One base type lets the web layer map every domain error to an HTTP response in one place, and each subtype means something specific. Cost: a few more classes |
+| D6 | Creating domain objects | Static factories: `Plan.create(...)` for new objects (validates, assigns ID and time) and `Plan.restore(...)` for loading from the database (no validation, no new ID) | Public constructors | Names say what is happening, and loading old rows never re-runs rules or generates new IDs. Cost: two entry points to keep consistent |
+| D7 | Where `PlanId` lives | `billing/domain`, next to `Plan` | `shared/` | Only the billing module owns plans; other modules refer to a plan through `BillingApi`, so the ID type is not shared. Cost: if another module ever needs it, it moves to `shared/` then |
+ 
