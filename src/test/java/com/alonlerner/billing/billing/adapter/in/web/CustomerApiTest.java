@@ -71,6 +71,11 @@ class CustomerApiTest {
     }
 
     @Test
+    void rejectsANumberWhereTextIsExpected() {
+        assertProblem(create("{\"name\": 123, \"email\": \"dana@example.com\"}"), 400, "request.malformed");
+    }
+
+    @Test
     void rejectsUnreadableJson() {
         assertProblem(create("{\"name\": "), 400, "request.malformed");
     }
