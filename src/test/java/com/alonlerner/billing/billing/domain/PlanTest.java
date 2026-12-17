@@ -96,6 +96,48 @@ class PlanTest {
     }
 
     @Test
+    void changingThePriceArchivesThePlanAndReturnsItsSuccessor() {
+        Plan plan = create("Pro", PRICE, BillingInterval.YEAR);
+
+        Plan successor = plan.changePrice(ids, clock, Money.of("15", "EUR"));
+
+        assertThat(plan.status()).isEqualTo(PlanStatus.ARCHIVED);
+        assertThat(plan.price()).isEqualTo(PRICE);
+        assertThat(successor.id()).isNotEqualTo(plan.id());
+        assertThat(successor.name()).isEqualTo("Pro");
+        assertThat(successor.price()).isEqualTo(Money.of("15", "EUR"));
+        assertThat(successor.interval()).isEqualTo(BillingInterval.YEAR);
+        assertThat(successor.isActive()).isTrue();
+    }
+
+    @Test
+    void rejectsAnUnchangedPrice() {
+        Plan plan = create("Pro", PRICE, BillingInterval.MONTH);
+
+        assertInvalid(() -> plan.changePrice(ids, clock, Money.of("12.00", "USD")), "plan.price_unchanged");
+        assertThat(plan.isActive()).isTrue();
+    }
+
+    @Test
+    void staysActiveWhenTheNewPriceIsInvalid() {
+        Plan plan = create("Pro", PRICE, BillingInterval.MONTH);
+
+        assertInvalid(() -> plan.changePrice(ids, clock, null), "plan.price_required");
+        assertInvalid(() -> plan.changePrice(ids, clock, Money.of("-1", "USD")), "plan.price_negative");
+        assertThat(plan.isActive()).isTrue();
+    }
+
+    @Test
+    void cannotChangeThePriceOfAnArchivedPlan() {
+        Plan plan = create("Pro", PRICE, BillingInterval.MONTH);
+        plan.archive();
+
+        assertThatThrownBy(() -> plan.changePrice(ids, clock, Money.of("15", "USD")))
+                .isInstanceOfSatisfying(InvalidStateTransitionException.class,
+                        e -> assertThat(e.code()).isEqualTo("plan.already_archived"));
+    }
+
+    @Test
     void restoresAStoredPlanAsGiven() {
         PlanId id = new PlanId(ids.newId());
 

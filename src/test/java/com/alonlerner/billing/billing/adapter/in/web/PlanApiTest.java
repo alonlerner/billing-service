@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.alonlerner.billing.TestcontainersConfiguration;
 import com.jayway.jsonpath.JsonPath;
 import java.io.UnsupportedEncodingException;
-import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -115,8 +114,7 @@ class PlanApiTest {
     void filtersTheListByStatus() throws UnsupportedEncodingException {
         String active = createPlan("One");
         String archived = createPlan("Two");
-        // Set directly: the archive endpoint does not exist yet.
-        jdbc.update("UPDATE plans SET status = 'ARCHIVED' WHERE id = ?", UUID.fromString(archived));
+        assertThat(archive(archived)).hasStatus(200);
 
         assertThat(list("")).bodyJson().extractingPath("$.data[*].id").asArray()
                 .containsExactly(active, archived);
@@ -136,6 +134,79 @@ class PlanApiTest {
     @ValueSource(strings = {"?limit=ten", "?status=active", "?status=DELETED", "?startingAfter=abc"})
     void rejectsAParameterOfTheWrongForm(String query) {
         assertProblem(list(query), 400, "request.invalid_parameter");
+    }
+
+    @Test
+    void archivesAPlanOnce() {
+        String id = createPlan("Pro");
+
+        MvcTestResult archived = archive(id);
+
+        assertThat(archived).hasStatus(200);
+        assertThat(archived).bodyJson().extractingPath("$.status").isEqualTo("ARCHIVED");
+        assertThat(get(id)).bodyJson().extractingPath("$.status").isEqualTo("ARCHIVED");
+        assertProblem(archive(id), 409, "plan.already_archived");
+    }
+
+    /** Fails if the successor is inserted before the old plan is archived: the name would still be taken. */
+    @Test
+    void changesThePriceByReplacingThePlan() throws UnsupportedEncodingException {
+        String oldId = createPlan("Pro");
+
+        MvcTestResult changed = changePrice(oldId, "15", "EUR");
+
+        assertThat(changed).hasStatus(201);
+        String newId = idOf(changed);
+        assertThat(newId).isNotEqualTo(oldId);
+        assertThat(changed).hasHeader("Location", "/v1/plans/" + newId);
+        assertThat(get(newId)).bodyJson().extractingPath("$.name").isEqualTo("Pro");
+        assertThat(get(newId)).bodyJson().extractingPath("$.status").isEqualTo("ACTIVE");
+        assertThat(get(newId)).bodyJson().extractingPath("$.price.amount").isEqualTo("15.00");
+        assertThat(get(newId)).bodyJson().extractingPath("$.price.currency").isEqualTo("EUR");
+        assertThat(get(oldId)).bodyJson().extractingPath("$.status").isEqualTo("ARCHIVED");
+        assertThat(get(oldId)).bodyJson().extractingPath("$.price.amount").isEqualTo("12.00");
+    }
+
+    @Test
+    void cannotChangeThePriceOfAnArchivedPlan() {
+        String id = createPlan("Pro");
+        archive(id);
+
+        assertProblem(changePrice(id, "15", "USD"), 409, "plan.already_archived");
+    }
+
+    @Test
+    void leavesThePlanAloneWhenThePriceChangeIsRejected() {
+        String id = createPlan("Pro");
+
+        assertProblem(changePrice(id, "12.00", "USD"), 400, "plan.price_unchanged");
+        assertProblem(changePrice(id, "-1", "USD"), 400, "plan.price_negative");
+        assertProblem(post("/v1/plans/" + id + "/change-price", "{}"), 400, "plan.price_required");
+
+        assertThat(get(id)).bodyJson().extractingPath("$.status").isEqualTo("ACTIVE");
+        assertThat(list("")).bodyJson().extractingPath("$.data[*].id").asArray().containsExactly(id);
+    }
+
+    @Test
+    void cannotArchiveOrRepriceAnUnknownPlan() {
+        String unknown = "00000000-0000-7000-8000-00000000ffff";
+
+        assertProblem(archive(unknown), 404, "plan.not_found");
+        assertProblem(changePrice(unknown, "15", "USD"), 404, "plan.not_found");
+    }
+
+    private MvcTestResult get(String id) {
+        return mvc.get().uri("/v1/plans/{id}", id).exchange();
+    }
+
+    private MvcTestResult archive(String id) {
+        return mvc.post().uri("/v1/plans/{id}/archive", id).exchange();
+    }
+
+    private MvcTestResult changePrice(String id, String amount, String currency) {
+        String json = """
+                {"price": {"amount": "%s", "currency": "%s"}}""".formatted(amount, currency);
+        return post("/v1/plans/" + id + "/change-price", json);
     }
 
     private String createPlan(String name) {
@@ -159,7 +230,11 @@ class PlanApiTest {
     }
 
     private MvcTestResult create(String json) {
-        return mvc.post().uri("/v1/plans").contentType(MediaType.APPLICATION_JSON).content(json).exchange();
+        return post("/v1/plans", json);
+    }
+
+    private MvcTestResult post(String uri, String json) {
+        return mvc.post().uri(uri).contentType(MediaType.APPLICATION_JSON).content(json).exchange();
     }
 
     private MvcTestResult list(String query) {

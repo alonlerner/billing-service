@@ -24,8 +24,7 @@ public class PlanQueries {
     }
 
     public Plan get(PlanId id) {
-        return plans.findById(id)
-                .orElseThrow(() -> new NotFoundException("plan.not_found", "Plan not found: " + id.value()));
+        return plans.findById(id).orElseThrow(() -> notFound(id));
     }
 
     /** Lists plans in creation order. See {@link PlanRepository#list} for the parameters. */
@@ -35,5 +34,9 @@ public class PlanQueries {
                     "Limit must be between 1 and " + MAX_PAGE_SIZE);
         }
         return plans.list(status, startingAfter, limit);
+    }
+
+    static NotFoundException notFound(PlanId id) {
+        return new NotFoundException("plan.not_found", "Plan not found: " + id.value());
     }
 }

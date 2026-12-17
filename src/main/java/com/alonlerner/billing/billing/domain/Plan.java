@@ -53,10 +53,23 @@ public final class Plan {
     }
 
     public void archive() {
-        if (status == PlanStatus.ARCHIVED) {
-            throw new InvalidStateTransitionException("plan.already_archived", "Plan is already archived: " + name);
-        }
+        requireActive();
         status = PlanStatus.ARCHIVED;
+    }
+
+    /**
+     * Changes the price by archiving this plan and returning its successor, which has the same name and interval.
+     * The currency may change. Store this plan before the successor: only one active plan may use a name.
+     */
+    public Plan changePrice(IdGenerator ids, Clock clock, Money newPrice) {
+        requireActive();
+        if (price.equals(newPrice)) {
+            throw new DomainValidationException("plan.price_unchanged", "Plan already has this price: " + price);
+        }
+        // Create the successor first, so an invalid price leaves this plan active.
+        Plan successor = create(ids, clock, name, newPrice, interval);
+        archive();
+        return successor;
     }
 
     public PlanId id() {
@@ -95,6 +108,12 @@ public final class Plan {
     @Override
     public int hashCode() {
         return id.hashCode();
+    }
+
+    private void requireActive() {
+        if (status == PlanStatus.ARCHIVED) {
+            throw new InvalidStateTransitionException("plan.already_archived", "Plan is already archived: " + name);
+        }
     }
 
     private static String validName(String name) {
