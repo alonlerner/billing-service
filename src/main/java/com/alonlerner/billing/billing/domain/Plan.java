@@ -46,6 +46,12 @@ public final class Plan {
         return new Plan(new PlanId(ids.newId()), validName, price, interval, PlanStatus.ACTIVE, clock.instant());
     }
 
+    /** Rebuilds a stored plan as it was saved. No validation: the values passed it on creation. */
+    public static Plan restore(PlanId id, String name, Money price, BillingInterval interval, PlanStatus status,
+            Instant createdAt) {
+        return new Plan(id, name, price, interval, status, createdAt);
+    }
+
     public void archive() {
         if (status == PlanStatus.ARCHIVED) {
             throw new InvalidStateTransitionException("plan.already_archived", "Plan is already archived: " + name);

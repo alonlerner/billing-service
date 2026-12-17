@@ -96,6 +96,20 @@ class PlanTest {
     }
 
     @Test
+    void restoresAStoredPlanAsGiven() {
+        PlanId id = new PlanId(ids.newId());
+
+        Plan plan = Plan.restore(id, "Pro", PRICE, BillingInterval.YEAR, PlanStatus.ARCHIVED, NOW);
+
+        assertThat(plan.id()).isEqualTo(id);
+        assertThat(plan.name()).isEqualTo("Pro");
+        assertThat(plan.price()).isEqualTo(PRICE);
+        assertThat(plan.interval()).isEqualTo(BillingInterval.YEAR);
+        assertThat(plan.status()).isEqualTo(PlanStatus.ARCHIVED);
+        assertThat(plan.createdAt()).isEqualTo(NOW);
+    }
+
+    @Test
     void isIdentifiedByItsId() {
         Plan first = create("Pro", PRICE, BillingInterval.MONTH);
         Plan second = create("Pro", PRICE, BillingInterval.MONTH);
