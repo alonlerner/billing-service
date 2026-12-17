@@ -268,7 +268,7 @@ Every component was chosen against at least two alternatives.
 **Stage 1: Core**
 
 - [x] Repo, README, Docker Compose, Postgres + Liquibase migrations
-- [ ] Domain layer: `Money`, `Email`, `IdGenerator`, `Plan`, `Customer`
+- [x] Domain layer: `Money`, `Email`, `IdGenerator`, `Plan`, `Customer`
 - [ ] Customers, plans, payment methods, subscriptions, invoices: persistence and REST API
 - [ ] Subscribe flow with a direct (synchronous) charge through the fake provider
 - [ ] Subscription and invoice state machines
@@ -316,3 +316,10 @@ Decisions made during implementation, newest last. Each entry: decision, options
 | D6 | Creating domain objects | Static factories: `Plan.create(...)` for new objects (validates, assigns ID and time) and `Plan.restore(...)` for loading from the database (no validation, no new ID) | Public constructors | Names say what is happening, and loading old rows never re-runs rules or generates new IDs. Cost: two entry points to keep consistent |
 | D7 | Where `PlanId` lives | `billing/domain`, next to `Plan` | `shared/` | Only the billing module owns plans; other modules refer to a plan through `BillingApi`, so the ID type is not shared. Cost: if another module ever needs it, it moves to `shared/` then |
  
+### 2026-12-17: Customer domain
+
+| # | Decision | Chosen | Alternatives considered | Why, and what we gave up |
+| --- | --- | --- | --- | --- |
+| D8 | What follows `shared/` and `Plan` | The `Customer` domain class | `Plan` persistence first | Finishes the domain item in a small step, and persistence can then cover both classes. Cost: mapping and database constraints are exercised later |
+| D9 | Changing a customer's name or email | No change methods yet | `rename` and `changeEmail` now | Nothing in the first-draft API calls them. Cost: they must be added with an update endpoint |
+| D10 | GDPR anonymization (schema decision 3) | Add it when a feature needs it | `anonymize()` now | Avoids choosing placeholder values with no use case to test them against. Cost: the rule lives only in this document for now |
