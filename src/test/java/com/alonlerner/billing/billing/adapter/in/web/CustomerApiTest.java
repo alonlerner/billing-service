@@ -33,7 +33,8 @@ class CustomerApiTest {
 
     @BeforeEach
     void emptyTheTable() {
-        jdbc.execute("TRUNCATE TABLE customers");
+        // CASCADE also empties the tables that reference customers, such as payment_methods.
+        jdbc.execute("TRUNCATE TABLE customers CASCADE");
     }
 
     @Test

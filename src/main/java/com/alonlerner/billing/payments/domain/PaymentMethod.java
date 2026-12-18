@@ -16,6 +16,8 @@ import java.time.ZoneOffset;
 public final class PaymentMethod {
 
     private static final int MAX_TOKEN_LENGTH = 255;
+    /** Real cards run 3 to 10 years. The limit keeps absurd years, which the database can't store, out. */
+    private static final int MAX_YEARS_AHEAD = 20;
 
     private final PaymentMethodId id;
     private final CustomerId customerId;
@@ -132,8 +134,13 @@ public final class PaymentMethod {
         if (expiry == null) {
             throw new DomainValidationException("payment_method.expiry_required", "Card expiry is required");
         }
-        if (expiry.isBefore(YearMonth.from(now.atOffset(ZoneOffset.UTC)))) {
+        YearMonth thisMonth = YearMonth.from(now.atOffset(ZoneOffset.UTC));
+        if (expiry.isBefore(thisMonth)) {
             throw new DomainValidationException("payment_method.expired", "Card has expired");
+        }
+        if (expiry.isAfter(thisMonth.plusYears(MAX_YEARS_AHEAD))) {
+            throw new DomainValidationException("payment_method.expiry_too_far",
+                    "Card expiry is more than " + MAX_YEARS_AHEAD + " years ahead");
         }
     }
 }

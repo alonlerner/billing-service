@@ -143,6 +143,20 @@ class PaymentMethodTest {
     }
 
     @Test
+    void acceptsExpiryExactly20YearsAhead() {
+        assertThat(create(TOKEN, CardBrand.VISA, "4242", YearMonth.of(2046, 12)).expiry())
+                .isEqualTo(YearMonth.of(2046, 12));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"2047-01", "+99999-12", "+999999999-12"})
+    void rejectsExpiryMoreThan20YearsAhead(String expiry) {
+        YearMonth tooFar = YearMonth.parse(expiry);
+
+        assertRejected(() -> create(TOKEN, CardBrand.VISA, "4242", tooFar), "payment_method.expiry_too_far");
+    }
+
+    @Test
     void rejectsMissingId() {
         assertRejected(() -> new PaymentMethodId(null), "payment_method.id_required");
     }
