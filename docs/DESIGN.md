@@ -168,6 +168,8 @@ module's tables. A Spring Modulith verification test fails the build if any code
 **How modules talk:** billing → payments is a synchronous call (billing needs the charge result right away).
 Billing → notifications is asynchronous, through events and the outbox, because billing never waits on email.
 That asynchronous boundary is why notifications is the first module to be extracted into its own service.
+Payments never calls billing (D25), so billing coordinates every check that needs customer or subscription data,
+such as confirming the customer exists before a card is added.
 
 **Design rules from day one:**
 
@@ -364,3 +366,12 @@ Decisions made during implementation, newest last. Each entry: decision, options
 | # | Decision | Chosen | Alternatives considered | Why, and what we gave up |
 | --- | --- | --- | --- | --- |
 | D24 | Customer emails in database error logs | Turn off Hibernate's `org.hibernate.orm.jdbc.error` logger | Leave it on | A duplicate signup logged `Key (lower(email::text))=(...)`, putting personal data in the logs for an expected 409. Cost: Hibernate's other database warnings are lost too. An unexpected database error is still logged in full by the API's error handler, and may quote values |
+
+### 2026-12-18: Module boundary verification
+
+| # | Decision | Chosen | Alternatives considered | Why, and what we gave up |
+| --- | --- | --- | --- | --- |
+| D25 | Dependency direction between billing and payments | Billing → payments only. Payments accepts the `CustomerId` it is given and never calls billing; billing coordinates anything that needs customer or subscription data, and owns `/v1/customers/{id}/payment-methods` | Both directions, with billing defining a `PaymentGateway` port that payments implements; payments owns the endpoint and relies on a foreign key to `customers` | No cycle, and it follows the synchronous charge call. Card removal will need subscription data too, so billing coordinating fits. Cost: a payments resource is served by billing's controller, and payments can't check on its own that a customer exists |
+| D26 | How strict the Spring Modulith check is | Default `verify()` plus an explicit `allowedDependencies` list in every module's `package-info.java` | Default `verify()` only (no cycles, no access to internal packages) | The intended direction is written down and enforced: the build fails if payments or shared ever imports billing. Cost: `spring-modulith-api` at compile scope for the annotations, and each new dependency between modules must be added to the list on purpose |
+| D27 | Billing's use of `platform.persistence.ConstraintViolations` | `platform.persistence` is a named interface; `platform.web`, `config` and `id` stay internal | Make `platform` an open module; copy the helper into each module's persistence adapter | Only what modules actually use is visible, without duplicated code. Cost: one annotation, and everything in the package is visible (including `JpaAuditingConfig`) |
+| D28 | Enforcing the hexagonal layer rules | An ArchUnit rule in `ModularityTest`: classes in `domain/` and `shared/` don't depend on Spring, Jakarta Persistence or Hibernate. `package-info` is excluded, since it holds the module declaration | Modulith checks only, with domain purity left as a convention | Turns a CLAUDE.md rule into a build failure, using the ArchUnit (1.5.1) that `spring-modulith-core` already brings in. Cost: one more test, and it relies on a transitive test dependency rather than a declared one |
