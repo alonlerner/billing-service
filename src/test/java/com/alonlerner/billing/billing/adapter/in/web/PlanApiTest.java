@@ -32,7 +32,7 @@ class PlanApiTest {
 
     @BeforeEach
     void emptyTheTable() {
-        jdbc.execute("TRUNCATE TABLE plans");
+        jdbc.execute("TRUNCATE TABLE plans CASCADE");
     }
 
     @Test

@@ -3,3 +3,5 @@ databaseChangeLog:
       file: db/changelog/changes/001-create-customers-and-plans.sql
   - include:
       file: db/changelog/changes/002-create-payment-methods.sql
+  - include:
+      file: db/changelog/changes/003-create-subscriptions-and-invoices.sql

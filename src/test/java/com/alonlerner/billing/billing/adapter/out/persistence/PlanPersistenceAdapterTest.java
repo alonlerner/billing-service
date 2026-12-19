@@ -168,7 +168,7 @@ class PlanPersistenceAdapterTest {
                 adapter.update(stale);
             })).isInstanceOf(OptimisticLockingFailureException.class);
         } finally {
-            jdbc.execute("TRUNCATE TABLE plans");
+            jdbc.execute("TRUNCATE TABLE plans CASCADE");
         }
     }
 
