@@ -33,6 +33,8 @@ class InvoiceTest {
         Invoice invoice = invoiceFor(plan);
 
         assertThat(invoice.id()).isNotNull();
+        assertThat(invoice.number()).isEqualTo(7);
+        assertThat(invoice.customerId()).isEqualTo(subscription.customerId());
         assertThat(invoice.subscriptionId()).isEqualTo(subscription.id());
         assertThat(invoice.period()).isEqualTo(subscription.currentPeriod());
         assertThat(invoice.lines()).containsExactly(new InvoiceLine("Pro", Money.of("12.00", "USD")));
@@ -71,7 +73,7 @@ class InvoiceTest {
         Subscription toFree = Subscription.create(ids, clock, subscription.customerId(), free,
                 subscription.paymentMethodId());
 
-        Invoice invoice = Invoice.forPeriod(ids, clock, toFree, free, toFree.currentPeriod());
+        Invoice invoice = Invoice.forPeriod(ids, clock, 7, toFree, free, toFree.currentPeriod());
 
         assertThat(invoice.total().isZero()).isTrue();
         assertThat(invoice.status()).isEqualTo(InvoiceStatus.OPEN);
@@ -96,7 +98,8 @@ class InvoiceTest {
     @Test
     void linesCannotBeChanged() {
         List<InvoiceLine> source = new ArrayList<>(List.of(line("12.00")));
-        Invoice invoice = Invoice.create(ids, clock, subscription.id(), subscription.currentPeriod(), source);
+        Invoice invoice = Invoice.create(ids, clock, 7, subscription.id(), subscription.customerId(),
+                subscription.currentPeriod(), source);
 
         source.add(line("1.00"));
 
@@ -148,12 +151,45 @@ class InvoiceTest {
         assertThat(invoice.status()).isEqualTo(InvoiceStatus.VOID);
     }
 
+    @Test
+    void rejectsANumberBelowOne() {
+        assertRejected(() -> Invoice.forPeriod(ids, clock, 0, subscription, plan, subscription.currentPeriod()),
+                DomainValidationException.class, "invoice.number_invalid");
+    }
+
+    @Test
+    void restoresAStoredInvoiceWhoseTotalMatchesItsLines() {
+        Invoice original = invoiceFor(plan);
+
+        Invoice restored = restore(original, Money.of("12.00", "USD"));
+
+        assertThat(restored).isEqualTo(original);
+        assertThat(restored.total()).isEqualTo(original.total());
+    }
+
+    @Test
+    void refusesToRestoreATotalThatDoesNotMatchTheLines() {
+        Invoice original = invoiceFor(plan);
+
+        assertThatThrownBy(() -> restore(original, Money.of("11.99", "USD")))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> restore(original, Money.of("12.00", "EUR")))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    private static Invoice restore(Invoice invoice, Money storedTotal) {
+        return Invoice.restore(invoice.id(), invoice.number(), invoice.subscriptionId(), invoice.customerId(),
+                invoice.period(), invoice.lines(), storedTotal, invoice.status(), invoice.paidAt(),
+                invoice.createdAt());
+    }
+
     private Invoice invoiceFor(Plan billed) {
-        return Invoice.forPeriod(ids, clock, subscription, billed, subscription.currentPeriod());
+        return Invoice.forPeriod(ids, clock, 7, subscription, billed, subscription.currentPeriod());
     }
 
     private Invoice invoiceWith(InvoiceLine... lines) {
-        return Invoice.create(ids, clock, subscription.id(), subscription.currentPeriod(), List.of(lines));
+        return Invoice.create(ids, clock, 7, subscription.id(), subscription.customerId(), subscription.currentPeriod(),
+                List.of(lines));
     }
 
     private static InvoiceLine line(String amount) {

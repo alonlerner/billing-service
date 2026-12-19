@@ -1,5 +1,6 @@
 package com.alonlerner.billing.billing.domain;
 
+import com.alonlerner.billing.shared.CustomerId;
 import com.alonlerner.billing.shared.DomainValidationException;
 import com.alonlerner.billing.shared.IdGenerator;
 import com.alonlerner.billing.shared.InvalidStateTransitionException;
@@ -15,7 +16,9 @@ import java.util.List;
 public final class Invoice {
 
     private final InvoiceId id;
+    private final long number;
     private final SubscriptionId subscriptionId;
+    private final CustomerId customerId;
     private final BillingPeriod period;
     private final List<InvoiceLine> lines;
     private final Money total;
@@ -23,10 +26,12 @@ public final class Invoice {
     private InvoiceStatus status;
     private Instant paidAt;
 
-    private Invoice(InvoiceId id, SubscriptionId subscriptionId, BillingPeriod period, List<InvoiceLine> lines,
-            InvoiceStatus status, Instant paidAt, Instant createdAt) {
+    private Invoice(InvoiceId id, long number, SubscriptionId subscriptionId, CustomerId customerId,
+            BillingPeriod period, List<InvoiceLine> lines, InvoiceStatus status, Instant paidAt, Instant createdAt) {
         this.id = id;
+        this.number = number;
         this.subscriptionId = subscriptionId;
+        this.customerId = customerId;
         this.period = period;
         this.lines = List.copyOf(lines);
         this.total = sum(this.lines);
@@ -35,8 +40,11 @@ public final class Invoice {
         this.createdAt = createdAt;
     }
 
-    /** The invoice for one period of the subscription, billing the plan's name and price as they are now. */
-    public static Invoice forPeriod(IdGenerator ids, Clock clock, Subscription subscription, Plan plan,
+    /**
+     * The invoice for one period of the subscription, billing the plan's name and price as they are now. The caller
+     * takes the number from the invoice number sequence.
+     */
+    public static Invoice forPeriod(IdGenerator ids, Clock clock, long number, Subscription subscription, Plan plan,
             BillingPeriod period) {
         if (subscription == null) {
             throw new DomainValidationException("invoice.subscription_required", "Subscription is required");
@@ -47,19 +55,24 @@ public final class Invoice {
         if (!plan.id().equals(subscription.planId())) {
             throw new DomainValidationException("invoice.plan_mismatch", "The subscription is not to this plan");
         }
-        return create(ids, clock, subscription.id(), period, List.of(new InvoiceLine(plan.name(), plan.price())));
+        return create(ids, clock, number, subscription.id(), subscription.customerId(), period,
+                List.of(new InvoiceLine(plan.name(), plan.price())));
     }
 
-    static Invoice create(IdGenerator ids, Clock clock, SubscriptionId subscriptionId, BillingPeriod period,
-            List<InvoiceLine> lines) {
+    static Invoice create(IdGenerator ids, Clock clock, long number, SubscriptionId subscriptionId,
+            CustomerId customerId, BillingPeriod period, List<InvoiceLine> lines) {
+        if (number < 1) {
+            throw new DomainValidationException("invoice.number_invalid",
+                    "Invoice number must be at least 1: " + number);
+        }
         if (period == null) {
             throw new DomainValidationException("invoice.period_required", "Billing period is required");
         }
         if (lines.isEmpty()) {
             throw new DomainValidationException("invoice.lines_required", "An invoice needs at least one line");
         }
-        Invoice invoice = new Invoice(new InvoiceId(ids.newId()), subscriptionId, period, lines, InvoiceStatus.OPEN,
-                null, clock.instant());
+        Invoice invoice = new Invoice(new InvoiceId(ids.newId()), number, subscriptionId, customerId, period, lines,
+                InvoiceStatus.OPEN, null, clock.instant());
         if (invoice.total.isNegative()) {
             throw new DomainValidationException("invoice.total_negative",
                     "Invoice total cannot be negative: " + invoice.total);
@@ -67,10 +80,21 @@ public final class Invoice {
         return invoice;
     }
 
-    /** Rebuilds a stored invoice as it was saved. The total is the sum of the lines. */
-    public static Invoice restore(InvoiceId id, SubscriptionId subscriptionId, BillingPeriod period,
-            List<InvoiceLine> lines, InvoiceStatus status, Instant paidAt, Instant createdAt) {
-        return new Invoice(id, subscriptionId, period, lines, status, paidAt, createdAt);
+    /**
+     * Rebuilds a stored invoice as it was saved.
+     *
+     * @throws IllegalStateException if the stored total is not the sum of the lines: the data is corrupt
+     */
+    public static Invoice restore(InvoiceId id, long number, SubscriptionId subscriptionId, CustomerId customerId,
+            BillingPeriod period, List<InvoiceLine> lines, Money storedTotal, InvoiceStatus status, Instant paidAt,
+            Instant createdAt) {
+        Invoice invoice = new Invoice(id, number, subscriptionId, customerId, period, lines, status, paidAt,
+                createdAt);
+        if (!invoice.total.equals(storedTotal)) {
+            throw new IllegalStateException("Invoice " + id.value() + " is stored with total " + storedTotal
+                    + " but its lines add up to " + invoice.total);
+        }
+        return invoice;
     }
 
     public void markPaid(Clock clock) {
@@ -87,6 +111,15 @@ public final class Invoice {
 
     public InvoiceId id() {
         return id;
+    }
+
+    /** The human-readable number, unique across all invoices. */
+    public long number() {
+        return number;
+    }
+
+    public CustomerId customerId() {
+        return customerId;
     }
 
     public SubscriptionId subscriptionId() {
