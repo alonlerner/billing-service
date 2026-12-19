@@ -1,8 +1,8 @@
-package com.alonlerner.billing.billing.domain;
+package com.alonlerner.billing.shared;
 
-import com.alonlerner.billing.shared.DomainValidationException;
 import java.util.UUID;
 
+/** Shared because payments records which invoice each attempt pays for. */
 public record InvoiceId(UUID value) {
 
     public InvoiceId {

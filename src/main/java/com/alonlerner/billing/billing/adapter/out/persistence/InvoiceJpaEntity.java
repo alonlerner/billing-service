@@ -2,10 +2,10 @@ package com.alonlerner.billing.billing.adapter.out.persistence;
 
 import com.alonlerner.billing.billing.domain.BillingPeriod;
 import com.alonlerner.billing.billing.domain.Invoice;
-import com.alonlerner.billing.billing.domain.InvoiceId;
 import com.alonlerner.billing.billing.domain.InvoiceStatus;
 import com.alonlerner.billing.billing.domain.SubscriptionId;
 import com.alonlerner.billing.shared.CustomerId;
+import com.alonlerner.billing.shared.InvoiceId;
 import com.alonlerner.billing.shared.Money;
 import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;

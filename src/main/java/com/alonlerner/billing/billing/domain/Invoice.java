@@ -4,6 +4,7 @@ import com.alonlerner.billing.shared.CustomerId;
 import com.alonlerner.billing.shared.DomainValidationException;
 import com.alonlerner.billing.shared.IdGenerator;
 import com.alonlerner.billing.shared.InvalidStateTransitionException;
+import com.alonlerner.billing.shared.InvoiceId;
 import com.alonlerner.billing.shared.Money;
 import java.time.Clock;
 import java.time.Instant;

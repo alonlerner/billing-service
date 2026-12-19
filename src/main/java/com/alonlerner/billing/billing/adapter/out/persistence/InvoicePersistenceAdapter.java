@@ -1,11 +1,11 @@
 package com.alonlerner.billing.billing.adapter.out.persistence;
 
 import com.alonlerner.billing.billing.domain.Invoice;
-import com.alonlerner.billing.billing.domain.InvoiceId;
 import com.alonlerner.billing.billing.port.InvoiceNumbers;
 import com.alonlerner.billing.billing.port.InvoiceRepository;
 import com.alonlerner.billing.platform.persistence.ConstraintViolations;
 import com.alonlerner.billing.shared.DuplicateException;
+import com.alonlerner.billing.shared.InvoiceId;
 import java.util.Optional;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
