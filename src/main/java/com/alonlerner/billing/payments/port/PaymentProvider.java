@@ -1,6 +1,7 @@
 package com.alonlerner.billing.payments.port;
 
 import com.alonlerner.billing.shared.DomainValidationException;
+import com.alonlerner.billing.shared.Money;
 
 public interface PaymentProvider {
 
@@ -11,4 +12,11 @@ public interface PaymentProvider {
      *         {@code payment_method.declined}
      */
     AttachedCard attach(String token);
+
+    /**
+     * Charges an attached card. A repeated idempotency key returns the first result instead of charging again.
+     *
+     * @throws ProviderTimeoutException if the provider did not answer
+     */
+    ChargeOutcome charge(String cardReference, Money amount, String idempotencyKey);
 }

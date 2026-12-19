@@ -6,11 +6,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.alonlerner.billing.payments.PaymentMethodDetails;
 import com.alonlerner.billing.payments.domain.CardBrand;
 import com.alonlerner.billing.payments.port.AttachedCard;
+import com.alonlerner.billing.payments.port.ChargeOutcome;
 import com.alonlerner.billing.payments.port.PaymentProvider;
 import com.alonlerner.billing.shared.CustomerId;
 import com.alonlerner.billing.shared.DomainValidationException;
 import com.alonlerner.billing.shared.DuplicateException;
 import com.alonlerner.billing.shared.FakeIdGenerator;
+import com.alonlerner.billing.shared.Money;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.YearMonth;
@@ -30,9 +32,17 @@ class AttachPaymentMethodTest {
 
     private final List<String> attachedTokens = new ArrayList<>();
     private AttachedCard answer = new AttachedCard("pm_1", CardBrand.VISA, "4242", EXPIRY);
-    private final PaymentProvider provider = token -> {
-        attachedTokens.add(token);
-        return answer;
+    private final PaymentProvider provider = new PaymentProvider() {
+        @Override
+        public AttachedCard attach(String token) {
+            attachedTokens.add(token);
+            return answer;
+        }
+
+        @Override
+        public ChargeOutcome charge(String cardReference, Money amount, String idempotencyKey) {
+            throw new AssertionError("Adding a card must not charge it");
+        }
     };
     private final InMemoryPaymentMethodRepository paymentMethods = new InMemoryPaymentMethodRepository();
     private final AttachPaymentMethod useCase = new AttachPaymentMethod(provider, paymentMethods,
