@@ -34,8 +34,8 @@ CREATE TABLE payment_attempts (
     CONSTRAINT ck_payment_attempts_completed_at CHECK ((status <> 'PENDING') = (completed_at IS NOT NULL))
 );
 CREATE INDEX ix_payment_attempts_payment_method_id ON payment_attempts (payment_method_id);
--- No two charges for one invoice at once, and never a second successful one (D56).
-CREATE UNIQUE INDEX uq_payment_attempts_unresolved ON payment_attempts (invoice_id)
-    WHERE status IN ('PENDING', 'UNKNOWN');
-CREATE UNIQUE INDEX uq_payment_attempts_succeeded ON payment_attempts (invoice_id) WHERE status = 'SUCCEEDED';
+-- At most one attempt per invoice that has taken money or may still take it (D56). A new attempt is PENDING, so
+-- it is refused while another is unresolved, and also once one has succeeded, before the provider is called.
+CREATE UNIQUE INDEX uq_payment_attempts_not_failed ON payment_attempts (invoice_id)
+    WHERE status IN ('PENDING', 'UNKNOWN', 'SUCCEEDED');
 --rollback DROP TABLE payment_attempts;
