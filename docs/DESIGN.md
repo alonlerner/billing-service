@@ -64,7 +64,7 @@ currencies in one invoice.
 | Plan | name, price (`Money`), billing interval (MONTH/YEAR), status (ACTIVE/ARCHIVED) | Immutable price; a price change creates a new plan |
 | PaymentMethod | customer, provider token, brand, last 4 digits, expiry month | No real card data, ever |
 | Subscription | customer, plan, payment method, billing interval, status, anchor, period number, current period start/end, cancel at period end, canceled at | Status: incomplete → active or incomplete_expired; active → past_due (stage 2) → canceled (D44, D48). Periods come from the anchor (D45, D46) |
-| Invoice | subscription, period, line items, total, status, paid at | Status: open → paid / void, created open with all its lines (D47); line items snapshot plan name and price |
+| Invoice | number, subscription, customer, period, line items, total, status, paid at | Status: open → paid / void, created open with all its lines (D47); line items snapshot plan name and price |
 | PaymentAttempt | invoice, attempt number, result, provider reference, error | One row per try |
 | Event | type, payload, created, published | Outbox pattern (stage 3) |
 
@@ -95,7 +95,7 @@ Most of the design effort goes into these cases, not the happy path. The hardest
 | Customers and payment methods | The same customer is created twice (double click, client retry) | Idempotency key on create, plus a unique constraint on email |
 | Customers and payment methods | The card on file expires | Charge fails as a decline; dunning starts; the customer is asked to update the card |
 | Customers and payment methods | The default card is removed while a subscription is active | Block the removal, or require a replacement first |
-| Subscriptions | The client sends "subscribe" twice | Idempotency key returns the first result; only one active subscription per customer and plan |
+| Subscriptions | The client sends "subscribe" twice | Idempotency key returns the first result; only one live (incomplete or active) subscription per customer (D49) |
 | Subscriptions | The first charge fails at signup | No active subscription is created; the API returns the decline reason |
 | Subscriptions | Cancel an already canceled subscription, or renew a canceled one | The state machine rejects invalid transitions with a clear error |
 | Subscriptions | "Cancel at period end", then the customer changes their mind | Allow undoing the cancellation until the period ends |
@@ -107,7 +107,7 @@ Most of the design effort goes into these cases, not the happy path. The hardest
 | Payments | **(key)** The provider times out: did the charge go through or not? | Don't retry blindly. Retry with the same idempotency key, or ask the provider for the result first |
 | Payments | **(key)** The charge succeeded but the service crashed before saving it | Record the attempt before calling the provider; a reconciliation job checks unresolved attempts with the provider |
 | Payments | Different kinds of decline | Retry soft declines (insufficient funds); never retry hard ones (stolen card, closed account) |
-| Renewals | **(key)** Two workers try to renew the same subscription | Lock the row (`SELECT ... FOR UPDATE SKIP LOCKED`); a unique constraint on (subscription, period) as the last line of defense |
+| Renewals | **(key)** Two workers try to renew the same subscription | Lock the row (`SELECT ... FOR UPDATE SKIP LOCKED`); a unique index on (subscription, period start) over non-void invoices as the last line of defense (D50) |
 | Renewals | The job crashes halfway through the batch | Each subscription is renewed independently, so a rerun picks up only what's left |
 | Renewals | The service was down for 3 days | Catch up on missed renewals, but bill each period once |
 | Renewals | The customer cancels while their renewal is running | The lock prevents the race; status is checked again inside the transaction |
@@ -428,3 +428,12 @@ Decisions made during implementation, newest last. Each entry: decision, options
 | D47 | Invoice lifecycle | Created OPEN with all its lines, so it can't change from the start: OPEN → PAID or VOID | DRAFT → OPEN → PAID or VOID, with lines added while the invoice is a draft | Nothing in stage 1 waits in a draft state, and immutability comes from the structure, not from a rule to remember. Cost: no way to edit an invoice before it is issued; DRAFT can be added later by widening a CHECK constraint |
 | D48 | Cancel at period end | A `cancelAtPeriodEnd` flag plus `canceledAt`; the status stays ACTIVE until the period ends, and undo clears the flag | A CANCELING status; a `cancelAt` instant | Stripe's model, and checks for a live subscription stay a status test. Cost: the status alone doesn't show a pending cancellation, and a cancellation can only be scheduled for the end of the current period |
 
+### 2026-12-19: Subscription and invoice persistence
+
+| # | Decision | Chosen | Alternatives considered | Why, and what we gave up |
+| --- | --- | --- | --- | --- |
+| D49 | How many live (INCOMPLETE or ACTIVE) subscriptions a customer may have | One per customer: a partial unique index on `customer_id` | One per customer and plan, as first designed; no constraint until idempotency keys | Plans are versioned, so a per-plan rule would let a customer hold "Pro" twice (old and new price), or Free and Team, and be billed for both. Switching is a plan change (stage 5), and loosening the rule later only drops the index. Cost: no add-ons or second product; until stage 5 a customer on Free cancels before taking Pro; a subscription stuck INCOMPLETE blocks a new one until stage 2 resolves it (D44) |
+| D50 | What stops two invoices for one billing period | A unique index on `(subscription_id, period_start)` over invoices that aren't VOID | The same on `(subscription_id, period_number)`; unique including void invoices | At most one live invoice per period, and a voided one can be reissued. The start needs nothing new on `Invoice`, and stays unique even if a later plan change resets the anchor and restarts period numbers. Cost: the invoice doesn't say which period number it is |
+| D51 | Invoice numbers | A `number` from a Postgres sequence, assigned through an `InvoiceNumbers` port before the invoice is created; a voided invoice keeps its number | A gapless counter row; no number yet | Real invoices need a readable number, and adding it later means backfilling. Cost: a rolled-back transaction leaves a gap, which some tax rules don't accept. A gapless counter would serialize every invoice creation on one row lock |
+| D52 | Where the invoice total lives | Stored as `total_amount` and `currency` on `invoices`; lines hold amounts only. Loading checks that the total equals the sum of the lines | Computed from the lines by every query | History lists and revenue reports read one table, and a line can't have a different currency from its invoice. Cost: a CHECK can't express the sum rule, so only the domain and the load check guard it |
+| D53 | How an invoice relates to its customer | `invoices.customer_id`, with a composite foreign key `(subscription_id, customer_id)` to `subscriptions (id, customer_id)` | A plain foreign key to `customers`; join through `subscriptions` | Billing history reads one indexed table, and the database guarantees the customer matches the subscription's. Cost: a redundant column, and an extra unique index on `subscriptions` as the key's target |
