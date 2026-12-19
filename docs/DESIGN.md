@@ -63,8 +63,8 @@ currencies in one invoice.
 | Customer | name, email | Email unique and case-insensitive |
 | Plan | name, price (`Money`), billing interval (MONTH/YEAR), status (ACTIVE/ARCHIVED) | Immutable price; a price change creates a new plan |
 | PaymentMethod | customer, provider token, brand, last 4 digits, expiry month | No real card data, ever |
-| Subscription | customer, plan, status, current period start/end | Status: active → past_due → canceled |
-| Invoice | subscription, period, line items, total, status | Status: draft → open → paid / void; line items snapshot plan name and price |
+| Subscription | customer, plan, payment method, billing interval, status, anchor, period number, current period start/end, cancel at period end, canceled at | Status: incomplete → active or incomplete_expired; active → past_due (stage 2) → canceled (D44, D48). Periods come from the anchor (D45, D46) |
+| Invoice | subscription, period, line items, total, status, paid at | Status: open → paid / void, created open with all its lines (D47); line items snapshot plan name and price |
 | PaymentAttempt | invoice, attempt number, result, provider reference, error | One row per try |
 | Event | type, payload, created, published | Outbox pattern (stage 3) |
 
@@ -283,12 +283,24 @@ Every component was chosen against at least two alternatives.
 - [ ] Subscription and invoice state machines
 - [ ] Unit tests + integration tests against Postgres
 
+Subscriptions and invoices are built in layered slices (D43), each its own plan with its own decisions:
+
+| # | Slice | Content |
+| --- | --- | --- |
+| 1 | Subscription and invoice domain | `Subscription` state machine, billing periods from the anchor, `Invoice` with lines and total |
+| 2 | Persistence | Migration for subscriptions, invoices and invoice lines; JPA entities and adapters |
+| 3 | Charging (payments) | `PaymentAttempt`, the `payment_attempts` table, `PaymentsApi.charge`; the fake provider declines and times out |
+| 4 | Subscribe | The subscribe use case, `POST /v1/subscriptions`, `GET /v1/subscriptions/{id}` |
+| 5 | Cancel | Cancel now, at period end, and undo |
+| 6 | Billing history | Invoice history per customer, invoice detail with payment attempts |
+
 **Stage 2: Reliability**
 
 - [ ] Renewal job and retry worker
 - [ ] Retries with backoff, dunning schedule, past_due → canceled
 - [ ] Idempotency keys on charge requests (no double charging)
 - [ ] Concurrency safety: two workers can't renew the same subscription
+- [ ] Resolve or expire subscriptions left INCOMPLETE by a provider timeout (D44)
 
 **Stage 3: Events and caching**
 
@@ -404,4 +416,15 @@ Decisions made during implementation, newest last. Each entry: decision, options
 | D40 | The fake provider's test tokens | A fixed set: `tok_visa`, `tok_mastercard`, `tok_amex`; `tok_chargeDeclined` (attaches, charges are to be declined); `tok_cardDeclined` (refused). Anything else is `payment_method.token_unknown` | Accept any token, with only special ones behaving differently | Demos and tests are predictable, and a typo doesn't become a working card. Cost: a new behavior needs a new token in the code |
 | D41 | HTTP status for a refused card | 400 with `payment_method.declined` | 402 Payment Required, as Stripe does | Consistent with D16: fix the request, and the `code` says why. Cost: the status alone doesn't separate a decline from bad input |
 | D42 | Provider timeouts on attach | Left to the charge step; until then an unexpected provider failure is a 500 | A `tok_providerTimeout` token and a 503 `payment_provider.unavailable` now | The hard case is a charge that may or may not have happened, and it should shape the error. Cost: no timeout handling on attach yet |
+
+### 2026-12-19: Subscription and invoice domain
+
+| # | Decision | Chosen | Alternatives considered | Why, and what we gave up |
+| --- | --- | --- | --- | --- |
+| D43 | How subscriptions and invoices are split | Layered slices: domain, persistence, charging, subscribe, cancel, billing history (see the stage plan) | Vertical slices: subscribe to a free plan end to end first, then paid charging, then cancel | Matches how payment methods were built, and the schema is designed once with the whole state machine in view. Cost: the domain is written before the use cases that call it, and the first working endpoint arrives in slice 4 |
+| D44 | A subscription's status at signup, and what a failed first charge leaves | INCOMPLETE first: the subscription and an open invoice are saved before the charge. Success → ACTIVE and the invoice PAID; decline → INCOMPLETE_EXPIRED and the invoice VOID; a timeout leaves INCOMPLETE and OPEN until the outcome is known | Charge first and save only on success; save as ACTIVE and cancel on decline | The payment attempt is recorded against a saved invoice before the provider is called (the key crash edge case), and an unpaid subscription is never shown as ACTIVE. Cost: two more states, and failed signups stay in the data. An INCOMPLETE subscription must eventually resolve (the charge is confirmed) or expire; the job that does this comes in stage 2 with reconciliation, and until then a subscription left by a timeout stays INCOMPLETE |
+| D45 | How billing periods are computed | Store the anchor (the signup instant) and a 1-based `periodNumber`. Period *k* runs from `anchor + (k−1) intervals` to `anchor + k intervals`, always computed from the anchor in UTC, never from the previous end. Moving to the next period increments the number. The current start and end are stored too | Store the anchor day of month and step from the current end, clamping to that day | One formula, and the JDK clamps month ends: Jan 31 → Feb 28/29 → Mar 31, and a yearly Feb 29 → Feb 28 → Feb 29. Stepping from the previous end would drift to the 28th for good. *k* is stored, not derived from dates, because clamping loses information (`ChronoUnit.MONTHS.between` Jan 31 and Feb 28 is 0). Start and end are stored because the renewal query filters on the end, which SQL can't compute with clamping. Cost: start and end duplicate what the anchor and *k* define, so only the domain may set them |
+| D46 | Where a period starts and ends | At the exact signup instant, half-open `[start, end)`, every value an `Instant` | Periods aligned to UTC midnight, held as `LocalDate` | No partial first day, adjacent periods share a boundary, and a period is due when `end <= now`. UTC midnight isn't the customer's midnight anyway, and a 23:00 UTC signup would gain or lose most of a day. Cost: invoices show a time of day, and "periods ending today" is a range query |
+| D47 | Invoice lifecycle | Created OPEN with all its lines, so it can't change from the start: OPEN → PAID or VOID | DRAFT → OPEN → PAID or VOID, with lines added while the invoice is a draft | Nothing in stage 1 waits in a draft state, and immutability comes from the structure, not from a rule to remember. Cost: no way to edit an invoice before it is issued; DRAFT can be added later by widening a CHECK constraint |
+| D48 | Cancel at period end | A `cancelAtPeriodEnd` flag plus `canceledAt`; the status stays ACTIVE until the period ends, and undo clears the flag | A CANCELING status; a `cancelAt` instant | Stripe's model, and checks for a live subscription stay a status test. Cost: the status alone doesn't show a pending cancellation, and a cancellation can only be scheduled for the end of the current period |
 
