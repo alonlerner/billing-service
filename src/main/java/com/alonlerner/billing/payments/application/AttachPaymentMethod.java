@@ -1,7 +1,6 @@
 package com.alonlerner.billing.payments.application;
 
 import com.alonlerner.billing.payments.PaymentMethodDetails;
-import com.alonlerner.billing.payments.PaymentsApi;
 import com.alonlerner.billing.payments.domain.PaymentMethod;
 import com.alonlerner.billing.payments.port.AttachedCard;
 import com.alonlerner.billing.payments.port.PaymentMethodRepository;
@@ -17,7 +16,7 @@ import org.springframework.stereotype.Service;
  * repository saves in its own transaction. If that save fails, the provider keeps an unused reference.
  */
 @Service
-class AttachPaymentMethod implements PaymentsApi {
+class AttachPaymentMethod {
 
     private final PaymentProvider provider;
     private final PaymentMethodRepository paymentMethods;
@@ -32,7 +31,6 @@ class AttachPaymentMethod implements PaymentsApi {
         this.clock = clock;
     }
 
-    @Override
     public PaymentMethodDetails addPaymentMethod(CustomerId customerId, String token) {
         if (token == null || token.isBlank()) {
             throw new DomainValidationException("payment_method.token_required", "Card token is required");
@@ -41,7 +39,6 @@ class AttachPaymentMethod implements PaymentsApi {
         PaymentMethod paymentMethod = PaymentMethod.create(ids, clock, customerId, card.reference(), card.brand(),
                 card.last4(), card.expiry());
         paymentMethods.add(paymentMethod);
-        return new PaymentMethodDetails(paymentMethod.id(), paymentMethod.brand().name(), paymentMethod.last4(),
-                paymentMethod.expiry());
+        return PaymentsService.details(paymentMethod);
     }
 }
