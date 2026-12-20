@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Currency;
 import java.util.List;
 import java.util.UUID;
+import org.hibernate.annotations.BatchSize;
 import org.springframework.data.annotation.LastModifiedDate;
 import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 
@@ -77,10 +78,14 @@ class InvoiceJpaEntity {
     @Version
     private Long version;
 
-    /** Eager: an invoice is never used without its lines, and it may be loaded outside a transaction. */
+    /**
+     * Eager: an invoice is never used without its lines, and it may be loaded outside a transaction. The batch size
+     * is the largest page, so a page of invoices takes one query for all their lines.
+     */
     @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(name = "invoice_lines", joinColumns = @JoinColumn(name = "invoice_id"))
     @OrderColumn(name = "line_number")
+    @BatchSize(size = 100)
     private List<InvoiceLineEmbeddable> lines = new ArrayList<>();
 
     protected InvoiceJpaEntity() {

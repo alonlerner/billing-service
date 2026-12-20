@@ -1,9 +1,12 @@
 package com.alonlerner.billing.billing.port;
 
 import com.alonlerner.billing.billing.domain.Invoice;
+import com.alonlerner.billing.shared.CursorPage;
+import com.alonlerner.billing.shared.CustomerId;
 import com.alonlerner.billing.shared.DuplicateException;
 import com.alonlerner.billing.shared.InvoiceId;
 import java.util.Optional;
+import org.jspecify.annotations.Nullable;
 
 public interface InvoiceRepository {
 
@@ -22,4 +25,12 @@ public interface InvoiceRepository {
     void update(Invoice invoice);
 
     Optional<Invoice> findById(InvoiceId id);
+
+    /**
+     * Lists a customer's invoices newest first, which is ID order reversed (D68).
+     *
+     * @param startingAfter the last ID of the previous page, or null for the first page
+     * @param limit the page size, at least 1
+     */
+    CursorPage<Invoice> listByCustomer(CustomerId customerId, @Nullable InvoiceId startingAfter, int limit);
 }

@@ -15,16 +15,21 @@ import com.alonlerner.billing.billing.domain.Subscription;
 import com.alonlerner.billing.payments.PaymentMethodId;
 import com.alonlerner.billing.platform.persistence.ConstraintViolations;
 import com.alonlerner.billing.platform.persistence.JpaAuditingConfig;
+import com.alonlerner.billing.shared.CursorPage;
 import com.alonlerner.billing.shared.CustomerId;
 import com.alonlerner.billing.shared.DuplicateException;
 import com.alonlerner.billing.shared.FakeIdGenerator;
 import com.alonlerner.billing.shared.InvoiceId;
 import com.alonlerner.billing.shared.Money;
+import jakarta.persistence.EntityManagerFactory;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.IntStream;
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -78,6 +83,9 @@ class InvoicePersistenceAdapterTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private EntityManagerFactory entityManagerFactory;
 
     private Plan plan;
     private Subscription subscription;
@@ -210,6 +218,67 @@ class InvoicePersistenceAdapterTest {
         assertThatThrownBy(() -> jdbc.update("UPDATE invoices SET " + assignment))
                 .isInstanceOf(DataIntegrityViolationException.class)
                 .hasMessageContaining(constraint);
+    }
+
+    @Test
+    void listsACustomersInvoicesNewestFirstInPages() {
+        List<Invoice> invoices = addInvoices(3);
+
+        CursorPage<Invoice> first = adapter.listByCustomer(CUSTOMER, null, 2);
+        CursorPage<Invoice> last = adapter.listByCustomer(CUSTOMER, first.items().getLast().id(), 2);
+
+        assertThat(first.items()).containsExactly(invoices.get(2), invoices.get(1));
+        assertThat(first.hasMore()).isTrue();
+        assertThat(last.items()).containsExactly(invoices.get(0));
+        assertThat(last.hasMore()).isFalse();
+    }
+
+    @Test
+    void reportsNoMoreWhenThePageIsExactlyFull() {
+        addInvoices(2);
+
+        assertThat(adapter.listByCustomer(CUSTOMER, null, 2).hasMore()).isFalse();
+    }
+
+    @Test
+    void leavesOutOtherCustomersInvoices() {
+        List<Invoice> mine = addInvoices(1);
+        PaymentMethodId otherCard = new PaymentMethodId(UUID.fromString("00000000-0000-7000-8000-0000000000a2"));
+        jdbc.update("INSERT INTO payment_methods (id, customer_id, token, brand, last4, expiry_month)"
+                + " VALUES (?, ?, 'pm_visa_2', 'VISA', '4242', DATE '2029-01-01')",
+                otherCard.value(), OTHER_CUSTOMER.value());
+        Subscription theirs = Subscription.create(ids, clock, OTHER_CUSTOMER, plan, otherCard);
+        subscriptions.add(theirs);
+        adapter.add(Invoice.forPeriod(ids, clock, adapter.next(), theirs, plan, theirs.currentPeriod()));
+
+        assertThat(adapter.listByCustomer(CUSTOMER, null, 10).items()).isEqualTo(mine);
+    }
+
+    @Test
+    void loadsAPageAndItsLinesInTwoQueries() {
+        addInvoices(5);
+        entityManager.clear();
+        Statistics statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+        statistics.setStatisticsEnabled(true);
+        statistics.clear();
+        try {
+            CursorPage<Invoice> page = adapter.listByCustomer(CUSTOMER, null, 5);
+
+            assertThat(page.items()).hasSize(5).allSatisfy(invoice -> assertThat(invoice.lines()).hasSize(1));
+            assertThat(statistics.getPrepareStatementCount()).isEqualTo(2);
+        } finally {
+            statistics.setStatisticsEnabled(false);
+        }
+    }
+
+    /** One invoice for each of the first periods, oldest first. */
+    private List<Invoice> addInvoices(int count) {
+        List<Invoice> invoices = IntStream.rangeClosed(1, count)
+                .mapToObj(number -> Invoice.forPeriod(ids, clock, adapter.next(), subscription, plan,
+                        BillingPeriod.of(CREATED, BillingInterval.MONTH, number)))
+                .toList();
+        invoices.forEach(adapter::add);
+        return invoices;
     }
 
     private Invoice newInvoice() {
