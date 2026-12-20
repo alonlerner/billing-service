@@ -18,7 +18,10 @@ public class SubscriptionQueries {
     }
 
     public Subscription get(SubscriptionId id) {
-        return subscriptions.findById(id).orElseThrow(
-                () -> new NotFoundException("subscription.not_found", "Subscription not found: " + id.value()));
+        return subscriptions.findById(id).orElseThrow(() -> notFound(id));
+    }
+
+    static NotFoundException notFound(SubscriptionId id) {
+        return new NotFoundException("subscription.not_found", "Subscription not found: " + id.value());
     }
 }
