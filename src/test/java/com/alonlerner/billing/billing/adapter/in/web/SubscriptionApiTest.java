@@ -161,6 +161,78 @@ class SubscriptionApiTest {
         assertProblem(post("/v1/subscriptions", "{}"), 400, "customer.id_required");
     }
 
+    @Test
+    void cancelsNowAndAllowsANewSubscription() {
+        String card = card("tok_visa");
+        String id = read(subscribe(customer, pro, card), "$.id");
+
+        MvcTestResult result = cancel(id, "NOW");
+
+        assertThat(result).hasStatus(200);
+        assertThat(result).bodyJson().extractingPath("$.status").isEqualTo("CANCELED");
+        assertThat(result).bodyJson().extractingPath("$.canceledAt").isNotNull();
+        assertThat(statuses("invoices")).containsExactly("PAID");
+        assertProblem(cancel(id, "NOW"), 409, "subscription.not_active");
+        assertThat(subscribe(customer, pro, card)).hasStatus(201);
+    }
+
+    @Test
+    void schedulesACancellationAndUndoesIt() {
+        String card = card("tok_visa");
+        String id = read(subscribe(customer, pro, card), "$.id");
+
+        MvcTestResult scheduled = cancel(id, "PERIOD_END");
+
+        assertThat(scheduled).hasStatus(200);
+        assertThat(scheduled).bodyJson().extractingPath("$.status").isEqualTo("ACTIVE");
+        assertThat(scheduled).bodyJson().extractingPath("$.cancelAtPeriodEnd").isEqualTo(true);
+        assertProblem(cancel(id, "PERIOD_END"), 409, "subscription.cancel_already_scheduled");
+        // Still live until the period ends.
+        assertProblem(subscribe(customer, pro, card), 409, "subscription.already_live");
+
+        MvcTestResult undone = undoCancel(id);
+
+        assertThat(undone).hasStatus(200);
+        assertThat(undone).bodyJson().extractingPath("$.cancelAtPeriodEnd").isEqualTo(false);
+        assertThat(jdbc.queryForObject("SELECT cancel_at_period_end FROM subscriptions", Boolean.class)).isFalse();
+        assertProblem(undoCancel(id), 409, "subscription.cancel_not_scheduled");
+    }
+
+    @Test
+    void refusesToCancelASubscriptionStillWaitingForItsCharge() {
+        String id = read(subscribe(customer, pro, card("tok_chargeTimeout")), "$.id");
+
+        assertProblem(cancel(id, "NOW"), 409, "subscription.not_active");
+        assertThat(statuses("subscriptions")).containsExactly("INCOMPLETE");
+        assertThat(statuses("invoices")).containsExactly("OPEN");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{}                    | subscription.cancel_when_required",
+            "{\"when\": \"LATER\"} | subscription.cancel_when_invalid",
+            "{\"when\": 1}         | request.malformed"})
+    void refusesABadCancelRequest(String body, String code) {
+        String id = read(subscribe(customer, pro, card("tok_visa")), "$.id");
+
+        assertProblem(post("/v1/subscriptions/" + id + "/cancel", body), 400, code);
+        assertThat(statuses("subscriptions")).containsExactly("ACTIVE");
+    }
+
+    @Test
+    void cannotCancelAnUnknownSubscription() {
+        assertProblem(cancel(UNKNOWN_ID, "NOW"), 404, "subscription.not_found");
+        assertProblem(undoCancel(UNKNOWN_ID), 404, "subscription.not_found");
+    }
+
+    private MvcTestResult cancel(String subscriptionId, String when) {
+        return post("/v1/subscriptions/" + subscriptionId + "/cancel", "{\"when\": \"%s\"}".formatted(when));
+    }
+
+    private MvcTestResult undoCancel(String subscriptionId) {
+        return mvc.post().uri("/v1/subscriptions/{id}/undo-cancel", subscriptionId).exchange();
+    }
+
     private MvcTestResult subscribe(String customerId, String planId, String cardId) {
         return post("/v1/subscriptions", "{\"customerId\": \"%s\", \"planId\": \"%s\", \"paymentMethodId\": \"%s\"}"
                 .formatted(customerId, planId, cardId));

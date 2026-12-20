@@ -1,7 +1,9 @@
 package com.alonlerner.billing.billing.adapter.in.web;
 
+import com.alonlerner.billing.billing.application.CancelSubscription;
 import com.alonlerner.billing.billing.application.SubscribeCustomer;
 import com.alonlerner.billing.billing.application.SubscriptionQueries;
+import com.alonlerner.billing.billing.domain.CancelTiming;
 import com.alonlerner.billing.billing.domain.PlanId;
 import com.alonlerner.billing.billing.domain.Subscription;
 import com.alonlerner.billing.billing.domain.SubscriptionId;
@@ -25,10 +27,13 @@ class SubscriptionController {
 
     private final SubscribeCustomer subscribeCustomer;
     private final SubscriptionQueries subscriptionQueries;
+    private final CancelSubscription cancelSubscription;
 
-    SubscriptionController(SubscribeCustomer subscribeCustomer, SubscriptionQueries subscriptionQueries) {
+    SubscriptionController(SubscribeCustomer subscribeCustomer, SubscriptionQueries subscriptionQueries,
+            CancelSubscription cancelSubscription) {
         this.subscribeCustomer = subscribeCustomer;
         this.subscriptionQueries = subscriptionQueries;
+        this.cancelSubscription = cancelSubscription;
     }
 
     /** Answers 201 once the first period is paid, or 202 while the outcome of the charge is unknown (D60). */
@@ -42,6 +47,17 @@ class SubscriptionController {
         return ResponseEntity.status(status)
                 .location(URI.create("/v1/subscriptions/" + subscription.id().value()))
                 .body(SubscriptionResponse.from(subscription));
+    }
+
+    @PostMapping("/{id}/cancel")
+    SubscriptionResponse cancel(@PathVariable UUID id, @RequestBody CancelSubscriptionRequest request) {
+        return SubscriptionResponse.from(
+                cancelSubscription.cancel(new SubscriptionId(id), CancelTiming.of(request.when())));
+    }
+
+    @PostMapping("/{id}/undo-cancel")
+    SubscriptionResponse undoCancel(@PathVariable UUID id) {
+        return SubscriptionResponse.from(cancelSubscription.undoCancel(new SubscriptionId(id)));
     }
 
     @GetMapping("/{id}")
