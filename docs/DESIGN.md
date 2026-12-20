@@ -96,7 +96,7 @@ Most of the design effort goes into these cases, not the happy path. The hardest
 | Customers and payment methods | The card on file expires | Charge fails as a decline; dunning starts; the customer is asked to update the card |
 | Customers and payment methods | The default card is removed while a subscription is active | Block the removal, or require a replacement first |
 | Subscriptions | The client sends "subscribe" twice | Idempotency key returns the first result; only one live (incomplete or active) subscription per customer (D49) |
-| Subscriptions | The first charge fails at signup | No active subscription is created; the API returns the decline reason |
+| Subscriptions | The first charge fails at signup | No active subscription: it is kept as incomplete_expired with a void invoice (D44), and the API returns 400 with the decline code (D60) |
 | Subscriptions | Cancel an already canceled subscription, or renew a canceled one | The state machine rejects invalid transitions with a clear error |
 | Subscriptions | "Cancel at period end", then the customer changes their mind | Allow undoing the cancellation until the period ends |
 | Invoicing | **(key)** Subscribed on Jan 31: when is the next renewal? | Feb 28/29, then back to the 31st when it exists; store the original anchor day and test it |
@@ -193,7 +193,7 @@ with a cursor (D14).
 | GET | `/v1/plans/{id}` | Plan detail |
 | POST | `/v1/plans/{id}/archive` | Archive a plan: no new signups, existing subscriptions continue |
 | POST | `/v1/plans/{id}/change-price` | Archive the plan and create its successor with the new price, in one transaction |
-| POST | `/v1/subscriptions` | Subscribe: creates subscription + first invoice + charge |
+| POST | `/v1/subscriptions` | Subscribe: creates subscription + first invoice + charge. 201 when paid, 400 when declined, 202 while the outcome is unknown (D60) |
 | GET | `/v1/subscriptions/{id}` | Subscription status and current period |
 | POST | `/v1/subscriptions/{id}/cancel` | Cancel now or at period end |
 | GET | `/v1/customers/{id}/invoices` | Billing history |
@@ -448,3 +448,10 @@ Decisions made during implementation, newest last. Each entry: decision, options
 | D57 | `payment_attempts.invoice_id` | A foreign key to billing's `invoices`, with its index, as D34 did for customers | An opaque reference with an index and no foreign key | A record of money moving can never point at a missing invoice. Cost: payments' schema leans further on billing's (the key is dropped if payments is ever extracted), and payments' adapter tests insert a customer, plan, card, subscription and invoice with SQL |
 | D58 | How the fake provider decides a charge's outcome | By test card: the existing cards succeed, `tok_insufficientFunds` declines with a retryable `insufficient_funds`, `tok_chargeDeclined` declines with a final `card_declined`, and `tok_chargeTimeout` times out. Configurable random decline and timeout rates come in stage 2 with retries | Random rates now, as first designed; both now | Tests and demos are predictable, and stage 1 has no retries to recover from random failures. Cost: random failures wait a stage, and each new behavior needs a new test card |
 | D59 | How `PaymentsApi.charge` reports the outcome | A `ChargeResult` value: the attempt ID, a status (SUCCEEDED, FAILED or UNKNOWN), and for FAILED the decline code and whether it may be retried. Exceptions remain for bad input and conflicts | Return on success; throw for a decline or an unknown outcome | Declines are routine, so they are values that billing switches on, not control flow by exceptions. Cost: a caller has to check the status; nothing forces it |
+
+### 2026-12-20: Subscribe
+
+| # | Decision | Chosen | Alternatives considered | Why, and what we gave up |
+| --- | --- | --- | --- | --- |
+| D60 | What `POST /v1/subscriptions` returns when the first charge doesn't succeed | Success → 201 with the ACTIVE subscription. Decline → 400 `payment.declined` with the decline code. Unknown outcome → 202 with the INCOMPLETE subscription and its `Location` | 201 every time, with the outcome in the status field (as Stripe does); 402 for a decline and 202 for unknown | A client can't mistake a declined signup for a successful one, and 400 matches a refused card (D41). Cost: an error response that still leaves records behind (the expired subscription and void invoice), and two response shapes |
+| D61 | Whether a subscription to a free plan needs a card | Yes: every subscription has one for now. A $0 invoice is still paid without calling the provider (schema decision 10) | Optional for $0 plans, dropping `NOT NULL` from `payment_method_id` | No schema change, one code path, and upgrading needs no card step. Loosening later only drops the constraint, while tightening it after free subscriptions exist without cards would not be safe. Cost: Acme's Free signups must enter a card, which real products usually avoid |
