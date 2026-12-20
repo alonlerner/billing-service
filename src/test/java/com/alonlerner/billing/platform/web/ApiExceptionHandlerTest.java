@@ -6,6 +6,7 @@ import com.alonlerner.billing.shared.DomainValidationException;
 import com.alonlerner.billing.shared.DuplicateException;
 import com.alonlerner.billing.shared.InvalidStateTransitionException;
 import com.alonlerner.billing.shared.NotFoundException;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -52,6 +53,15 @@ class ApiExceptionHandlerTest {
     }
 
     @Test
+    void addsTheDetailsOfADomainErrorWithoutLettingThemReplaceTheCode() {
+        MvcTestResult result = mvc.get().uri("/test/detailed").exchange();
+
+        assertProblem(result, 400, "test.detailed");
+        assertThat(result).bodyJson().extractingPath("$.reason").isEqualTo("too_small");
+        assertThat(result).bodyJson().extractingPath("$.retryable").isEqualTo(false);
+    }
+
+    @Test
     void hidesTheCauseOfAnUnexpectedError() {
         assertThat(mvc.get().uri("/test/unexpected"))
                 .bodyText().doesNotContain("secret");
@@ -86,6 +96,12 @@ class ApiExceptionHandlerTest {
         @GetMapping("/invalid")
         void invalid() {
             throw new DomainValidationException("test.invalid", "Value is not valid");
+        }
+
+        @GetMapping("/detailed")
+        void detailed() {
+            throw new DomainValidationException("test.detailed", "Value is too small",
+                    Map.of("reason", "too_small", "retryable", false, "code", "test.impostor"));
         }
 
         @GetMapping("/not-found")

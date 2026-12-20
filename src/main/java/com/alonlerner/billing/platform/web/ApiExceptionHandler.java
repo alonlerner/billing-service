@@ -72,12 +72,19 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
     private @Nullable ResponseEntity<Object> domainProblem(DomainException ex, HttpStatus status,
             WebRequest request) {
-        return problem(ex, status, ex.code(), ex.getMessage(), request);
+        ProblemDetail body = ProblemDetail.forStatusAndDetail(status, ex.getMessage());
+        ex.details().forEach(body::setProperty);
+        return problem(ex, body, status, ex.code(), request);
     }
 
     private @Nullable ResponseEntity<Object> problem(Exception ex, HttpStatus status, String code, String detail,
             WebRequest request) {
-        ProblemDetail body = ProblemDetail.forStatusAndDetail(status, detail);
+        return problem(ex, ProblemDetail.forStatusAndDetail(status, detail), status, code, request);
+    }
+
+    private @Nullable ResponseEntity<Object> problem(Exception ex, ProblemDetail body, HttpStatus status, String code,
+            WebRequest request) {
+        // Set last, so no detail can replace the code.
         body.setProperty(CODE, code);
         return handleExceptionInternal(ex, body, new HttpHeaders(), status, request);
     }
