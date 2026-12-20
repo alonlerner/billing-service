@@ -9,6 +9,7 @@ import com.alonlerner.billing.shared.Money;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * The bill for one period of a subscription. It is created OPEN with all its lines, which never change afterwards:
@@ -117,6 +118,12 @@ public final class Invoice {
     /** The human-readable number, unique across all invoices. */
     public long number() {
         return number;
+    }
+
+    /** The number as customers see it, for example INV-000123 (D66). */
+    public String displayNumber() {
+        // A fixed locale, so the digits never depend on where the service runs.
+        return String.format(Locale.ROOT, "INV-%06d", number);
     }
 
     public CustomerId customerId() {

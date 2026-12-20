@@ -16,6 +16,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class InvoiceTest {
 
@@ -149,6 +151,14 @@ class InvoiceTest {
         assertRejected(() -> invoice.markPaid(clock), InvalidStateTransitionException.class, "invoice.not_open");
         assertRejected(invoice::voidInvoice, InvalidStateTransitionException.class, "invoice.not_open");
         assertThat(invoice.status()).isEqualTo(InvoiceStatus.VOID);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1, INV-000001", "123, INV-000123", "999999, INV-999999", "1234567, INV-1234567"})
+    void showsItsNumberPaddedToAtLeastSixDigits(long number, String shown) {
+        Invoice invoice = Invoice.forPeriod(ids, clock, number, subscription, plan, subscription.currentPeriod());
+
+        assertThat(invoice.displayNumber()).isEqualTo(shown);
     }
 
     @Test
