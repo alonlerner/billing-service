@@ -113,7 +113,7 @@ Most of the design effort goes into these cases, not the happy path. The hardest
 | Renewals | The customer cancels while their renewal is running | The lock prevents the race; status is checked again inside the transaction |
 | Retries and dunning | The customer updates their card during dunning | Retry right away with the new card instead of waiting for the next scheduled try |
 | Retries and dunning | The invoice gets paid while a retry is still scheduled | Before every retry, check that the invoice is still open |
-| Retries and dunning | The subscription is canceled while retries are pending | Cancel the pending retries; never charge a canceled subscription |
+| Retries and dunning | The subscription is canceled while retries are pending | Cancel the pending retries and void the open invoice; never charge a canceled subscription (stage 2) |
 | Safety | The same idempotency key arrives with a different request body | Reject it (409 or 422); it is most likely a client bug |
 | Safety | How long are idempotency keys kept? | 24 hours, documented |
 | Events and notifications | **(key)** The database commit succeeds but publishing the event fails | Outbox pattern: write the event in the same transaction, publish it separately |
@@ -195,7 +195,8 @@ with a cursor (D14).
 | POST | `/v1/plans/{id}/change-price` | Archive the plan and create its successor with the new price, in one transaction |
 | POST | `/v1/subscriptions` | Subscribe: creates subscription + first invoice + charge. 201 when paid, 400 when declined, 202 while the outcome is unknown (D60) |
 | GET | `/v1/subscriptions/{id}` | Subscription status and current period |
-| POST | `/v1/subscriptions/{id}/cancel` | Cancel now or at period end |
+| POST | `/v1/subscriptions/{id}/cancel` | Cancel an active subscription: `{"when": "NOW"}` or `{"when": "PERIOD_END"}` (D64) |
+| POST | `/v1/subscriptions/{id}/undo-cancel` | Withdraw a cancellation scheduled for the period end (D64) |
 | GET | `/v1/customers/{id}/invoices` | Billing history |
 | GET | `/v1/invoices/{id}` | Invoice detail with payment attempts |
 
@@ -296,7 +297,7 @@ Subscriptions and invoices are built in layered slices (D43), each its own plan 
 
 **Stage 2: Reliability**
 
-- [ ] Renewal job and retry worker
+- [ ] Renewal job and retry worker; the job also cancels subscriptions whose scheduled cancellation is due (D65)
 - [ ] Retries with backoff, dunning schedule, past_due → canceled
 - [ ] Idempotency keys on charge requests (no double charging)
 - [ ] Concurrency safety: two workers can't renew the same subscription
@@ -455,3 +456,12 @@ Decisions made during implementation, newest last. Each entry: decision, options
 | --- | --- | --- | --- | --- |
 | D60 | What `POST /v1/subscriptions` returns when the first charge doesn't succeed | Success → 201 with the ACTIVE subscription. Decline → 400 `payment.declined` with the decline code. Unknown outcome → 202 with the INCOMPLETE subscription and its `Location` | 201 every time, with the outcome in the status field (as Stripe does); 402 for a decline and 202 for unknown | A client can't mistake a declined signup for a successful one, and 400 matches a refused card (D41). Cost: an error response that still leaves records behind (the expired subscription and void invoice), and two response shapes |
 | D61 | Whether a subscription to a free plan needs a card | Yes: every subscription has one for now. A $0 invoice is still paid without calling the provider (schema decision 10) | Optional for $0 plans, dropping `NOT NULL` from `payment_method_id` | No schema change, one code path, and upgrading needs no card step. Loosening later only drops the constraint, while tightening it after free subscriptions exist without cards would not be safe. Cost: Acme's Free signups must enter a card, which real products usually avoid |
+
+### 2026-12-20: Cancel
+
+| # | Decision | Chosen | Alternatives considered | Why, and what we gave up |
+| --- | --- | --- | --- | --- |
+| D62 | The unused time after an immediate cancel | No refund: access ends now and the rest of the paid period is forfeited. Clients steer users to canceling at period end | Refund the unused days to the card; keep them as credit for future invoices | No refund call to the provider with its own failures, and no proration rule yet. Cost: canceling on day 2 still pays for the whole period; refunds or proration would be their own feature |
+| D63 | Canceling an INCOMPLETE subscription | Refused with 409 `subscription.not_active` | Cancel it and void the open invoice | The first charge timed out, so the money may have moved; voiding now could leave a paid charge against a void invoice. Cost: until stage 2 reconciliation resolves it, the customer can neither cancel nor subscribe again (D49) |
+| D64 | The cancel endpoints | `POST .../cancel` with a required `when` of `NOW` or `PERIOD_END`, and `POST .../undo-cancel` | A Stripe-style `PATCH` of `cancelAtPeriodEnd`, with `cancel` for now only | Action endpoints, matching archive and change-price, and no default for `when` because `NOW` forfeits paid time (D62). Cost: three operations spread over two URLs and a body field |
+| D65 | A scheduled cancellation whose period has ended, before the job exists | The stored status stays ACTIVE until the stage 2 job cancels it; undo is already refused after the end | Report CANCELED on read without storing it; a small scheduled job now | One truth in the database and the API, and no half-built job ahead of renewals. Cost: a stage 1 limit, where reads show ACTIVE past the end and the customer can't subscribe again |
