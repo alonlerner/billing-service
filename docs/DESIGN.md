@@ -279,10 +279,10 @@ Every component was chosen against at least two alternatives.
 
 - [x] Repo, README, Docker Compose, Postgres + Liquibase migrations
 - [x] Domain layer: `Money`, `Email`, `IdGenerator`, `Plan`, `Customer`
-- [ ] Customers, plans, payment methods, subscriptions, invoices: persistence and REST API
-- [ ] Subscribe flow with a direct (synchronous) charge through the fake provider
-- [ ] Subscription and invoice state machines
-- [ ] Unit tests + integration tests against Postgres
+- [x] Customers, plans, payment methods, subscriptions, invoices: persistence and REST API
+- [x] Subscribe flow with a direct (synchronous) charge through the fake provider
+- [x] Subscription and invoice state machines
+- [x] Unit tests + integration tests against Postgres
 
 Subscriptions and invoices are built in layered slices (D43), each its own plan with its own decisions:
 
