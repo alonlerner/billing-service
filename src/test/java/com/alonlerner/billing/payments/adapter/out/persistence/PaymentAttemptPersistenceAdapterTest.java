@@ -156,6 +156,19 @@ class PaymentAttemptPersistenceAdapterTest {
         assertThat(adapter.highestAttemptNumber(OTHER_INVOICE)).isZero();
     }
 
+    @Test
+    void findsTheAttemptsOfAnInvoiceInNumberOrder() {
+        // Stored out of order, so the order comes from the query. Only the last may be unresolved.
+        addFinished(INVOICE, 2, PaymentAttemptStatus.FAILED);
+        addFinished(INVOICE, 1, PaymentAttemptStatus.FAILED);
+        addFinished(INVOICE, 3, PaymentAttemptStatus.PENDING);
+        addFinished(OTHER_INVOICE, 1, PaymentAttemptStatus.FAILED);
+
+        assertThat(adapter.findByInvoiceId(INVOICE))
+                .extracting(PaymentAttempt::attemptNumber)
+                .containsExactly(1, 2, 3);
+    }
+
     @ParameterizedTest
     @EnumSource(names = {"PENDING", "UNKNOWN"})
     void refusesANewAttemptWhileOneIsUnresolved(PaymentAttemptStatus unresolved) {

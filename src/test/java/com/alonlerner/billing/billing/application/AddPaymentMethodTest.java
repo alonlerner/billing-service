@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.alonlerner.billing.billing.domain.Customer;
 import com.alonlerner.billing.payments.ChargeResult;
+import com.alonlerner.billing.payments.PaymentAttemptDetails;
 import com.alonlerner.billing.payments.PaymentMethodDetails;
 import com.alonlerner.billing.payments.PaymentMethodId;
 import com.alonlerner.billing.payments.PaymentsApi;
@@ -41,6 +42,11 @@ class AddPaymentMethodTest {
         public Optional<PaymentMethodDetails> findPaymentMethod(CustomerId customerId,
                 PaymentMethodId paymentMethodId) {
             throw new AssertionError("Adding a card must not look one up");
+        }
+
+        @Override
+        public List<PaymentAttemptDetails> attemptsFor(InvoiceId invoiceId) {
+            throw new AssertionError("Adding a card must not read attempts");
         }
 
         @Override

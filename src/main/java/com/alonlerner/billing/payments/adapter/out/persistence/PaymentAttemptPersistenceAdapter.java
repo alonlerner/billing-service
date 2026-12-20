@@ -8,6 +8,7 @@ import com.alonlerner.billing.platform.persistence.ConstraintViolations;
 import com.alonlerner.billing.shared.DuplicateException;
 import com.alonlerner.billing.shared.InvalidStateTransitionException;
 import com.alonlerner.billing.shared.InvoiceId;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
@@ -57,6 +58,13 @@ class PaymentAttemptPersistenceAdapter implements PaymentAttemptRepository {
     @Override
     public Optional<PaymentAttempt> findById(PaymentAttemptId id) {
         return attempts.findById(id.value()).map(PaymentAttemptJpaEntity::toDomain);
+    }
+
+    @Override
+    public List<PaymentAttempt> findByInvoiceId(InvoiceId invoiceId) {
+        return attempts.findByInvoiceIdOrderByAttemptNumber(invoiceId.value()).stream()
+                .map(PaymentAttemptJpaEntity::toDomain)
+                .toList();
     }
 
     @Override

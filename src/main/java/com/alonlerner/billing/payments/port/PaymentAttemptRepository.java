@@ -5,6 +5,7 @@ import com.alonlerner.billing.payments.domain.PaymentAttempt;
 import com.alonlerner.billing.shared.DuplicateException;
 import com.alonlerner.billing.shared.InvalidStateTransitionException;
 import com.alonlerner.billing.shared.InvoiceId;
+import java.util.List;
 import java.util.Optional;
 
 /** Each write commits on its own: an attempt must be stored before the provider is called. */
@@ -28,6 +29,9 @@ public interface PaymentAttemptRepository {
     void update(PaymentAttempt attempt);
 
     Optional<PaymentAttempt> findById(PaymentAttemptId id);
+
+    /** The invoice's attempts, ordered by attempt number. */
+    List<PaymentAttempt> findByInvoiceId(InvoiceId invoiceId);
 
     /** The highest attempt number used for the invoice, or 0 if it has no attempts. */
     int highestAttemptNumber(InvoiceId invoiceId);

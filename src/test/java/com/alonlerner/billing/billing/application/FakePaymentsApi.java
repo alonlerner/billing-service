@@ -1,6 +1,7 @@
 package com.alonlerner.billing.billing.application;
 
 import com.alonlerner.billing.payments.ChargeResult;
+import com.alonlerner.billing.payments.PaymentAttemptDetails;
 import com.alonlerner.billing.payments.PaymentAttemptId;
 import com.alonlerner.billing.payments.PaymentMethodDetails;
 import com.alonlerner.billing.payments.PaymentMethodId;
@@ -44,6 +45,13 @@ class FakePaymentsApi implements PaymentsApi {
         return Optional.ofNullable(cards.get(paymentMethodId))
                 .filter(customerId::equals)
                 .map(owner -> new PaymentMethodDetails(paymentMethodId, "VISA", "4242", YearMonth.of(2029, 12)));
+    }
+
+    final Map<InvoiceId, List<PaymentAttemptDetails>> attempts = new HashMap<>();
+
+    @Override
+    public List<PaymentAttemptDetails> attemptsFor(InvoiceId invoiceId) {
+        return attempts.getOrDefault(invoiceId, List.of());
     }
 
     @Override

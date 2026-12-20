@@ -8,6 +8,7 @@ import com.alonlerner.billing.shared.DuplicateException;
 import com.alonlerner.billing.shared.InvalidStateTransitionException;
 import com.alonlerner.billing.shared.InvoiceId;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +48,14 @@ class InMemoryPaymentAttemptRepository implements PaymentAttemptRepository {
     @Override
     public Optional<PaymentAttempt> findById(PaymentAttemptId id) {
         return Optional.ofNullable(attempts.get(id)).map(InMemoryPaymentAttemptRepository::copy);
+    }
+
+    @Override
+    public List<PaymentAttempt> findByInvoiceId(InvoiceId invoiceId) {
+        return of(invoiceId).stream()
+                .sorted(Comparator.comparingInt(PaymentAttempt::attemptNumber))
+                .map(InMemoryPaymentAttemptRepository::copy)
+                .toList();
     }
 
     @Override

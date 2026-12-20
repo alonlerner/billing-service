@@ -6,6 +6,7 @@ import com.alonlerner.billing.shared.DuplicateException;
 import com.alonlerner.billing.shared.InvoiceId;
 import com.alonlerner.billing.shared.Money;
 import com.alonlerner.billing.shared.NotFoundException;
+import java.util.List;
 import java.util.Optional;
 
 /** The only way other modules call payments. */
@@ -34,4 +35,10 @@ public interface PaymentsApi {
      *         {@code payment.attempt_in_progress}
      */
     ChargeResult charge(InvoiceId invoiceId, CustomerId customerId, PaymentMethodId paymentMethodId, Money amount);
+
+    /**
+     * Every attempt to charge for the invoice, in attempt order. Empty if there are none, or no such invoice: the
+     * caller checks that the invoice exists.
+     */
+    List<PaymentAttemptDetails> attemptsFor(InvoiceId invoiceId);
 }
