@@ -7,13 +7,14 @@
 # Scenarios: 1 happy, 2 decline, 3 funds, 4 timeout, 5 cancel-period-end, 6 cancel-now, 7 history, 8 bad-input
 # (needs curl and jq; BASE_URL overrides the address)
 #
-# Safe to run more than once: plan names and emails carry a per-run suffix.
+# Safe to run more than once: plan names and emails carry a suffix that changes per run and per scenario.
 # Each scenario uses its own customer, because a customer can hold only one live subscription.
 # Every request prints its HTTP status and body, so you can compare them with the comment above it.
 
 set -u
 BASE_URL="${BASE_URL:-http://localhost:8080}"
-RUN="$(date +%s)"
+STARTED="$(date +%s)"
+COUNT=0
 
 # send METHOD PATH [JSON_BODY]: prints "HTTP <status>" and the pretty body, and leaves the body in $BODY.
 send() {
@@ -30,29 +31,32 @@ send() {
 }
 
 section() { printf '\n==================== %s ====================\n\n' "$1"; }
-id() { echo "$BODY" | jq -r '.id'; }
+# id [JQ_PATH]: prints the ID in $BODY, or fails if there is none. Call it as X="$(id)" || exit 1.
+id() {
+  echo "$BODY" | jq -er "${1:-.id}" 2>/dev/null || { echo "Stopping: the last response has no ID." >&2; return 1; }
+}
 
 # new_plan NAME AMOUNT -> sets PLAN
 new_plan() {
   send POST /v1/plans "{\"name\":\"$1 $RUN\",\"price\":{\"amount\":\"$2\",\"currency\":\"USD\"},\"interval\":\"MONTH\"}"
-  PLAN="$(id)"
+  PLAN="$(id)" || exit 1
 }
 # new_customer LABEL -> sets CUSTOMER
 new_customer() {
   send POST /v1/customers "{\"name\":\"$1\",\"email\":\"$1-$RUN@example.com\"}"
-  CUSTOMER="$(id)"
+  CUSTOMER="$(id)" || exit 1
 }
 # add_card TOKEN -> sets CARD
 add_card() {
   send POST "/v1/customers/$CUSTOMER/payment-methods" "{\"token\":\"$1\"}"
-  CARD="$(id)"
+  CARD="$(id)" || exit 1
 }
 subscribe_body() { echo "{\"customerId\":\"$CUSTOMER\",\"planId\":\"$PLAN\",\"paymentMethodId\":\"$CARD\"}"; }
 
 # The customer's newest invoice: sets INVOICE (its id).
 latest_invoice() {
   send GET "/v1/customers/$CUSTOMER/invoices"
-  INVOICE="$(echo "$BODY" | jq -r '.data[0].id')"
+  INVOICE="$(id '.data[0].id')" || exit 1
 }
 
 # ---------------------------------------------------------------------------------------------------------
@@ -73,13 +77,11 @@ s1() {
   section "1. Happy path"
   # Expect 201 with a customer id.
   new_customer happy
-  HAPPY_CUSTOMER="$CUSTOMER"
   # Expect 201 with a payment method (VISA, last four digits 4242). tok_visa is the always-succeeds test token.
   add_card tok_visa
   PLAN="$PRO"
   # Expect 201 (not 202) with the subscription ACTIVE, cancelAtPeriodEnd false and a currentPeriod of one month.
   send POST /v1/subscriptions "$(subscribe_body)"
-  HAPPY_SUB="$(id)"
   # Expect 200 with one invoice, status PAID, total 10.00 USD.
   latest_invoice
   # Expect 200 with the invoice PAID, a paidAt time, one line, and one attempt: status SUCCEEDED, attemptNumber 1,
@@ -125,9 +127,9 @@ s4() {
   add_card tok_chargeTimeout
   # Expect 202 (not 201): the outcome of the charge is unknown. Subscription status INCOMPLETE.
   send POST /v1/subscriptions "$(subscribe_body)"
-  TIMEOUT_SUB="$(id)"
   latest_invoice
-  # Expect 200 with the invoice OPEN (no paidAt) and one attempt with status UNKNOWN, no declineCode, no completedAt.
+  # Expect 200 with the invoice OPEN (no paidAt) and one attempt with status UNKNOWN, a completedAt time and
+  # no declineCode.
   send GET "/v1/invoices/$INVOICE"
   # There is no endpoint that charges an invoice directly, so a second charge can only be tried through
   # a second subscribe. Expect 409 problem+json, code subscription.already_live: the INCOMPLETE subscription still
@@ -143,7 +145,7 @@ s5() {
   new_customer cancelperiod
   add_card tok_visa
   send POST /v1/subscriptions "$(subscribe_body)"
-  SUB="$(id)"
+  SUB="$(id)" || exit 1
   # Expect 200 with status still ACTIVE and cancelAtPeriodEnd true.
   send POST "/v1/subscriptions/$SUB/cancel" '{"when":"PERIOD_END"}'
   # Expect 409 problem+json with code subscription.cancel_already_scheduled (cancelling twice is refused).
@@ -160,7 +162,7 @@ s6() {
   new_customer cancelnow
   add_card tok_visa
   send POST /v1/subscriptions "$(subscribe_body)"
-  SUB="$(id)"
+  SUB="$(id)" || exit 1
   # Expect 200 with status CANCELED and a canceledAt time.
   send POST "/v1/subscriptions/$SUB/cancel" '{"when":"NOW"}'
   # Expect 409 problem+json with code subscription.not_active.
@@ -181,7 +183,7 @@ s7() {
   send GET "/v1/customers/$CUSTOMER/invoices"
   # Expect 200 with only the PAID invoice, and hasMore true.
   send GET "/v1/customers/$CUSTOMER/invoices?limit=1"
-  NEWEST="$(echo "$BODY" | jq -r '.data[0].id')"
+  NEWEST="$(id '.data[0].id')" || exit 1
   # Expect 200 with only the VOID invoice, and hasMore false.
   send GET "/v1/customers/$CUSTOMER/invoices?limit=1&startingAfter=$NEWEST"
 }
@@ -224,7 +226,14 @@ usage() {
 }
 
 [ $# -eq 0 ] && { usage; exit 1; }
+command -v jq >/dev/null || { echo "jq is required but not installed." >&2; exit 1; }
+curl -sf -o /dev/null "$BASE_URL/actuator/health" ||
+  { echo "The app is not up and healthy at $BASE_URL. Start the database and the app first (see the top of this script)." >&2; exit 1; }
+
 for arg in "$@"; do
+  # A new suffix for each argument, so the same scenario can be given twice.
+  COUNT=$((COUNT + 1))
+  RUN="$STARTED-$COUNT"
   case "$arg" in
     1|happy) s1 ;;
     2|decline) s2 ;;
