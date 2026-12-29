@@ -168,15 +168,22 @@ s6() {
 }
 
 s7() {
-  # Needs the happy-path customer; runs scenario 1 first if it hasn't run yet.
-  [ -z "${HAPPY_CUSTOMER:-}" ] && s1
-  section "7. Billing history (the happy-path customer)"
-  # Expect 200 with a page: "data" holds that customer's invoices, newest first (one here: PAID, 10.00 USD,
-  # with a display number).
-  send GET "/v1/customers/$HAPPY_CUSTOMER/invoices"
-  # Expect 200 with the subscription's invoice detail: lines, and the attempts list holding one SUCCEEDED attempt.
-  HAPPY_INVOICE="$(echo "$BODY" | jq -r '.data[0].id')"
-  send GET "/v1/invoices/$HAPPY_INVOICE"
+  ensure_pro
+  section "7. Billing history: a decline, then a successful retry"
+  new_customer history
+  add_card tok_chargeDeclined
+  # Expect 400 payment.declined. This leaves a VOID invoice.
+  send POST /v1/subscriptions "$(subscribe_body)"
+  add_card tok_visa
+  # Expect 201: the declined subscription no longer blocks the customer.
+  send POST /v1/subscriptions "$(subscribe_body)"
+  # Expect 200 with two invoices, newest first: PAID, then VOID.
+  send GET "/v1/customers/$CUSTOMER/invoices"
+  # Expect 200 with only the PAID invoice, and hasMore true.
+  send GET "/v1/customers/$CUSTOMER/invoices?limit=1"
+  NEWEST="$(echo "$BODY" | jq -r '.data[0].id')"
+  # Expect 200 with only the VOID invoice, and hasMore false.
+  send GET "/v1/customers/$CUSTOMER/invoices?limit=1&startingAfter=$NEWEST"
 }
 
 s8() {
