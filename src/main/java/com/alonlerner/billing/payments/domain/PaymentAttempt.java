@@ -16,6 +16,9 @@ import java.time.Instant;
  */
 public final class PaymentAttempt {
 
+    public static final int MAX_DECLINE_CODE_LENGTH = 50;
+    private static final int MAX_PROVIDER_REFERENCE_LENGTH = 255;
+
     private final PaymentAttemptId id;
     private final InvoiceId invoiceId;
     private final PaymentMethodId paymentMethodId;
@@ -82,6 +85,10 @@ public final class PaymentAttempt {
             throw new DomainValidationException("payment.provider_reference_required",
                     "Provider reference is required");
         }
+        if (reference.length() > MAX_PROVIDER_REFERENCE_LENGTH) {
+            throw new DomainValidationException("payment.provider_reference_too_long",
+                    "Provider reference is longer than " + MAX_PROVIDER_REFERENCE_LENGTH + " characters");
+        }
         providerReference = reference;
         complete(clock, PaymentAttemptStatus.SUCCEEDED);
     }
@@ -91,6 +98,10 @@ public final class PaymentAttempt {
         requirePending();
         if (code == null || code.isBlank()) {
             throw new DomainValidationException("payment.decline_code_required", "Decline code is required");
+        }
+        if (code.length() > MAX_DECLINE_CODE_LENGTH) {
+            throw new DomainValidationException("payment.decline_code_too_long",
+                    "Decline code is longer than " + MAX_DECLINE_CODE_LENGTH + " characters");
         }
         declineCode = code;
         retryable = mayRetry;

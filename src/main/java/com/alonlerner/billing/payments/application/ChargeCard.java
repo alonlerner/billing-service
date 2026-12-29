@@ -29,6 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 class ChargeCard {
 
     private static final Logger log = LoggerFactory.getLogger(ChargeCard.class);
+    private static final String UNSPECIFIED_DECLINE = "unspecified";
 
     private final PaymentMethodRepository paymentMethods;
     private final PaymentAttemptRepository attempts;
@@ -62,19 +63,33 @@ class ChargeCard {
     }
 
     private void callProvider(PaymentMethod card, PaymentAttempt attempt) {
-        ChargeOutcome outcome;
         try {
-            outcome = provider.charge(card.token(), attempt.amount(), attempt.idempotencyKey());
+            ChargeOutcome outcome = provider.charge(card.token(), attempt.amount(), attempt.idempotencyKey());
+            switch (outcome) {
+                case ChargeOutcome.Succeeded succeeded -> attempt.succeed(clock, succeeded.reference());
+                case ChargeOutcome.Declined declined ->
+                        attempt.fail(clock, storableDeclineCode(declined.code(), attempt), declined.retryable());
+                case null -> throw new IllegalStateException("The payment provider returned no outcome");
+            }
         } catch (RuntimeException e) {
-            // A timeout or any other failure: the money may have moved, so assume neither result.
-            log.warn("No answer from the payment provider for attempt {}", attempt.id().value(), e);
+            // A timeout, any other failure, or a success we can't record: the money may have moved, so assume
+            // neither result (D69). The attempt is still PENDING, because a refused outcome changes nothing.
+            log.warn("No usable answer from the payment provider for attempt {}", attempt.id().value(), e);
             attempt.markUnknown(clock);
-            return;
         }
-        switch (outcome) {
-            case ChargeOutcome.Succeeded succeeded -> attempt.succeed(clock, succeeded.reference());
-            case ChargeOutcome.Declined declined -> attempt.fail(clock, declined.code(), declined.retryable());
+    }
+
+    /** A decline is certain whatever its code looks like, so a bad code is repaired, not refused (D69). */
+    private static String storableDeclineCode(String code, PaymentAttempt attempt) {
+        if (code == null || code.isBlank()) {
+            log.warn("The payment provider declined attempt {} without a code", attempt.id().value());
+            return UNSPECIFIED_DECLINE;
         }
+        if (code.length() > PaymentAttempt.MAX_DECLINE_CODE_LENGTH) {
+            log.warn("Shortened the decline code for attempt {}: {}", attempt.id().value(), code);
+            return code.substring(0, PaymentAttempt.MAX_DECLINE_CODE_LENGTH);
+        }
+        return code;
     }
 
     private static ChargeResult resultOf(PaymentAttempt attempt) {

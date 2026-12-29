@@ -127,6 +127,29 @@ class PaymentAttemptTest {
     }
 
     @Test
+    void rejectsAnOverlongReferenceOrDeclineCodeAndStaysPending() {
+        PaymentAttempt attempt = newAttempt();
+
+        assertRejected(() -> attempt.succeed(clock, "r".repeat(256)),
+                DomainValidationException.class, "payment.provider_reference_too_long");
+        assertRejected(() -> attempt.fail(clock, "c".repeat(51), true),
+                DomainValidationException.class, "payment.decline_code_too_long");
+        assertThat(attempt.status()).isEqualTo(PaymentAttemptStatus.PENDING);
+    }
+
+    @Test
+    void acceptsAReferenceAndADeclineCodeAtTheLimit() {
+        PaymentAttempt paid = newAttempt();
+        PaymentAttempt declined = newAttempt();
+
+        paid.succeed(clock, "r".repeat(255));
+        declined.fail(clock, "c".repeat(50), true);
+
+        assertThat(paid.providerReference()).hasSize(255);
+        assertThat(declined.declineCode()).hasSize(50);
+    }
+
+    @Test
     void rejectsAChargeOfZeroOrLess() {
         assertRejected(() -> attemptFor(Money.of("0", "USD")),
                 DomainValidationException.class, "payment.amount_not_positive");

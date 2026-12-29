@@ -32,6 +32,8 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class ChargeCardTest {
 
@@ -111,6 +113,51 @@ class ChargeCardTest {
 
     static List<RuntimeException> providerFailures() {
         return List.of(new ProviderTimeoutException("timed out"), new IllegalStateException("broken"));
+    }
+
+    @Test
+    void shortensAnOverlongDeclineCode() {
+        answer = () -> new ChargeOutcome.Declined("c".repeat(50) + "_cut", true);
+
+        ChargeResult result = charge();
+
+        assertThat(result).isEqualTo(
+                new ChargeResult(result.attemptId(), ChargeResult.Status.FAILED, "c".repeat(50), true));
+        assertThat(saved(result).status()).isEqualTo(PaymentAttemptStatus.FAILED);
+        assertThat(saved(result).declineCode()).isEqualTo("c".repeat(50));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", " "})
+    void recordsADeclineWithoutACodeAsUnspecified(String code) {
+        answer = () -> new ChargeOutcome.Declined(code, true);
+
+        ChargeResult result = charge();
+
+        assertThat(result).isEqualTo(
+                new ChargeResult(result.attemptId(), ChargeResult.Status.FAILED, "unspecified", true));
+        assertThat(saved(result).status()).isEqualTo(PaymentAttemptStatus.FAILED);
+        assertThat(saved(result).declineCode()).isEqualTo("unspecified");
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @MethodSource("successesWithAnUnusableReference")
+    void recordsUnknownForAnUnusableAnswerAndBlocksASecondCharge(ChargeOutcome outcome) {
+        answer = () -> outcome;
+
+        ChargeResult result = charge();
+
+        assertThat(result).isEqualTo(new ChargeResult(result.attemptId(), ChargeResult.Status.UNKNOWN, null, false));
+        assertThat(saved(result).status()).isEqualTo(PaymentAttemptStatus.UNKNOWN);
+        assertRejected(this::charge, DuplicateException.class, "payment.attempt_in_progress");
+        assertThat(charges).hasSize(1);
+    }
+
+    static List<ChargeOutcome> successesWithAnUnusableReference() {
+        return List.of(new ChargeOutcome.Succeeded(null), new ChargeOutcome.Succeeded(" "),
+                new ChargeOutcome.Succeeded("r".repeat(256)));
     }
 
     @Test
